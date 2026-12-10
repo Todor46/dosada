@@ -1,8 +1,11 @@
 // /game socket: inputs up, snapshots and one-off events down.
 // Other surfers, boats, and rockets are drawn from a short snapshot history, about 100ms late.
 import { angleDiff } from './geo.js';
+import { decodeFrame } from './sim/weather.js';
 
 const DELAY = 100;
+// Monotonic ms epoch on this machine; sharedNow() adds the measured server offset.
+const localNow = () => performance.timeOrigin + performance.now();
 
 export function createNet() {
   let ws = null;
@@ -11,7 +14,26 @@ export function createNet() {
   let retry = 2000;
   const snaps = [];
   let latest = null;
-  const handlers = { welcome: () => {}, snap: () => {}, event: () => {}, full: () => {}, lobby: () => {}, chat: () => {} };
+  const handlers = { welcome: () => {}, snap: () => {}, event: () => {}, full: () => {}, lobby: () => {}, chat: () => {}, weather: () => {} };
+  // Server clock: offset from the ping with the smallest round trip (the least queueing noise).
+  let offset = 0;
+  let synced = false;
+  const clockSamples = [];
+  let pingTimer = null;
+  function ping() {
+    send({ type: 'ping', c: localNow() });
+  }
+  function onPong(m) {
+    const now = localNow();
+    const rtt = now - m.c;
+    if (!(rtt >= 0 && rtt < 10000) || !Number.isFinite(m.t)) return;
+    clockSamples.push({ rtt, off: m.t - (m.c + rtt / 2) });
+    if (clockSamples.length > 10) clockSamples.shift();
+    let best = clockSamples[0];
+    for (const s of clockSamples) if (s.rtt < best.rtt) best = s;
+    offset = best.off;
+    synced = true;
+  }
 
   function send(obj) {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
@@ -24,6 +46,10 @@ export function createNet() {
     ws = sock;
     sock.onopen = () => {
       retry = 2000;
+      // 5 quick pings to sync, then one every 30 s so slow clock drift is tracked.
+      for (let i = 0; i < 5; i++) setTimeout(ping, i * 200);
+      clearInterval(pingTimer);
+      pingTimer = setInterval(ping, 30000);
     };
     sock.onmessage = (e) => {
       let m;
@@ -48,9 +74,16 @@ export function createNet() {
       } else if (m.type === 'event') handlers.event(m);
       else if (m.type === 'lobby') handlers.lobby(m);
       else if (m.type === 'chat') handlers.chat(m);
+      else if (m.type === 'pong') onPong(m);
+      else if (m.type === 'weather') {
+        // Before any pong, the message's own server time is a rough first sync (off by rtt/2).
+        if (!synced && Number.isFinite(m.now)) offset = m.now - localNow();
+        handlers.weather(decodeFrame(m.frame || null), m.now);
+      }
     };
     sock.onclose = () => {
       ws = null;
+      clearInterval(pingTimer);
       if (full) return;
       setTimeout(connect, retry);
       retry = Math.min(retry * 2, 10000);
@@ -80,6 +113,13 @@ export function createNet() {
     connect,
     send,
     sample,
+    /** ms epoch on the server's clock (Date.now()-like before the first sync). */
+    sharedNow() {
+      return localNow() + offset;
+    },
+    get clock() {
+      return { offset, synced, rtt: clockSamples.length ? Math.min(...clockSamples.map((s) => s.rtt)) : null };
+    },
     on(type, fn) {
       handlers[type] = fn;
     },

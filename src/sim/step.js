@@ -69,8 +69,8 @@ export function freshPlayer(x = 0, z = 0, h = 0) {
   };
 }
 
-/** returns impact speed if we hit the shore */
-export function stepPlayer(p, dt, input, world) {
+/** returns impact speed if we hit the shore. `env.wind(x, z)` -> { x, z } m/s drift (see sim/weather.js playWind). */
+export function stepPlayer(p, dt, input, world, env) {
   const inp = input || EMPTY_INPUT;
   let bonk = 0;
   const netted = (p.netT || 0) > 0;
@@ -121,8 +121,16 @@ export function stepPlayer(p, dt, input, world) {
   p.kx *= k;
   p.kz *= k;
   const f = { x: Math.sin(p.h), z: -Math.cos(p.h) };
-  const nx = p.x + (f.x * p.speed + p.kx) * dt;
-  const nz = p.z + (f.z * p.speed + p.kz) * dt;
+  let nx, nz;
+  if (env?.wind && p.alive) {
+    // Wind pushes the surfer sideways like the knock does; it never feeds into speed.
+    const w = env.wind(p.x, p.z);
+    nx = p.x + (f.x * p.speed + p.kx + w.x) * dt;
+    nz = p.z + (f.z * p.speed + p.kz + w.z) * dt;
+  } else {
+    nx = p.x + (f.x * p.speed + p.kx) * dt;
+    nz = p.z + (f.z * p.speed + p.kz) * dt;
+  }
   if (world.isWater(nx, nz)) {
     p.x = nx;
     p.z = nz;

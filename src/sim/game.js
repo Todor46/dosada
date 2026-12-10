@@ -5,6 +5,7 @@ import { Fleet } from './fleet.js';
 import { STEP, EMPTY_INPUT, freshPlayer, stepPlayer, damage, knock, muzzle, spawnPose, NET_COOLDOWN, NET_SLOW_TIME, NET_SPEED, NET_LIFE } from './step.js';
 import { createMode, MODE_LIST, DEFAULT_MODE } from './modes.js';
 import { clamp } from '../geo.js';
+import { decodeFrame, playWind } from './weather.js';
 
 const MAX_PLAYERS = 8;
 
@@ -15,6 +16,10 @@ function cleanName(s) {
     .slice(0, 16);
 }
 const DT = STEP;
+// Crosswind on shots in flight (server-only): acceleration = playWind x k. Under bura (~2.7 m/s of
+// play wind) a rocket drifts ~4 m over its ~150 m flight and a net ~6 m; homing still wins.
+const ROCKET_WIND = 3;
+const NET_WIND = 4;
 
 // Distance from point (px,pz) to the segment (ax,az)-(bx,bz).
 function segDist(px, pz, ax, az, bx, bz) {
@@ -27,7 +32,7 @@ function segDist(px, pz, ax, az, bx, bz) {
 
 // The bay is either in the lobby (boats idle in free roam behind the menu while people pick a mode)
 // or playing the picked mode. Anyone with a name can change the mode, start, or stop.
-export function createGame(getVessels, defaultMode) {
+export function createGame(getVessels, defaultMode, getWeather) {
   const players = new Map();
   const rockets = [];
   const nets = [];
@@ -42,6 +47,10 @@ export function createGame(getVessels, defaultMode) {
   let phase = 'lobby';
   let lobbyMode = MODE_LIST.some((m) => m.id === defaultMode) ? defaultMode : DEFAULT_MODE;
   const chatLog = [];
+  // Active weather frame: wire form to relay, decoded form for the sim. env is rebuilt only when it changes.
+  let weatherWire = null;
+  let weather = null;
+  let env = undefined;
   // Optional mode hooks (see modes.js): spawnFor, canRespawn, canFire, fireCooldown, canNet, netHits,
   // canSee, onNetHit, onFire, onAct, rocketHitsPlayer, onPlayerHit, viewFor, onLeave, pins; flags heat, policeRam.
   const modeCtx = {
@@ -50,6 +59,7 @@ export function createGame(getVessels, defaultMode) {
     players: () => [...players.values()],
     dt: DT,
     place: (p) => place(p),
+    weather: () => weather,
   };
   let mode = createMode('free', modeCtx);
 
@@ -172,6 +182,15 @@ export function createGame(getVessels, defaultMode) {
     p.playing = true;
   }
 
+  function setWeather(frame) {
+    weatherWire = frame || null;
+    weather = decodeFrame(weatherWire);
+    const w = weather;
+    env = w ? { wind: (x, z) => playWind(w, x, z) } : undefined;
+    sendAll({ type: 'weather', frame: weatherWire, now: Date.now() });
+  }
+  setWeather(getWeather?.() ?? null);
+
   function setWays(ways) {
     if (world?.source === 'osm') return;
     const mask = buildWaterMask(ways);
@@ -266,6 +285,7 @@ export function createGame(getVessels, defaultMode) {
     if (world) place(p);
     p.playing = false;
     send(ws, { type: 'welcome', id, tick: tickN, chat: chatLog });
+    send(ws, { type: 'weather', frame: weatherWire, now: Date.now() });
     send(ws, lobbyBody());
     if (world) {
       send(ws, viewFor(p, snapBody()));
@@ -280,7 +300,10 @@ export function createGame(getVessels, defaultMode) {
         return;
       }
       if (!m || typeof m !== 'object') return;
-      if (m.type === 'input') {
+      if (m.type === 'ping') {
+        // clock sync for the shared weather time
+        send(ws, { type: 'pong', c: m.c, t: Date.now() });
+      } else if (m.type === 'input') {
         const seq = m.seq | 0;
         if (seq <= p.ack) return;
         if (p.queue.length && seq <= p.queue[p.queue.length - 1].seq) return;
@@ -485,6 +508,11 @@ export function createGame(getVessels, defaultMode) {
         n.vz = (dz / m2) * sp;
       }
       n.vy -= 6 * DT;
+      if (env) {
+        const w = env.wind(n.x, n.z);
+        n.vx += w.x * NET_WIND * DT;
+        n.vz += w.z * NET_WIND * DT;
+      }
       const ox = n.x,
         oz = n.z;
       n.x += n.vx * DT;
@@ -653,6 +681,11 @@ export function createGame(getVessels, defaultMode) {
         r.vy = (dy / m2) * sp;
         r.vz = (dz / m2) * sp;
       } else r.vy -= 6 * DT;
+      if (env) {
+        const w = env.wind(r.x, r.z);
+        r.vx += w.x * ROCKET_WIND * DT;
+        r.vz += w.z * ROCKET_WIND * DT;
+      }
       const ox = r.x,
         oz = r.z;
       r.x += r.vx * DT;
@@ -703,7 +736,7 @@ export function createGame(getVessels, defaultMode) {
       const inputs = takeInputs(p, now);
       let shore = false;
       for (const inp of inputs) {
-        const bonk = stepPlayer(p, DT, inp, world);
+        const bonk = stepPlayer(p, DT, inp, world, env);
         if (bonk > 18 && p.alive) {
           damage(p, Math.min(30, bonk * 0.4));
           shore = true;
@@ -736,6 +769,7 @@ export function createGame(getVessels, defaultMode) {
 
   return {
     setWays,
+    setWeather,
     addClient,
     tick,
     get mode() {

@@ -2,7 +2,10 @@
 // - serves the game (Vite middleware in dev, ./dist in --prod)
 // - GET /api/coastline : real Boka Bay coastline from OpenStreetMap (Overpass), cached to ./cache
 // - WS  /ais           : live vessel positions relayed from aisstream.io (needs AISSTREAM_API_KEY)
-// - WS  /game          : shared bay. Clients send inputs; the server ticks at 20 Hz.
+// - WS  /game          : shared bay. Clients send inputs; the server ticks at 20 Hz. Also relays live
+//                        weather frames (OPERA radar + Open-Meteo + METAR, see weather.js) and answers
+//                        clock-sync pings so every client renders the same weather at the same moment.
+// - GET /api/status    : AIS state, plus { weather: { state, source, seq, t } }
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { startAisTrail } from './aistrail.js';
 import { startOpenWaters } from './openwaters.js';
+import { startWeather, summarize } from './weather.js';
 import { createGame } from './src/sim/game.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -231,7 +235,7 @@ function statusMsg() {
   if (ais.state === 'nokey') msg = PROVIDER === 'none' ? 'Live AIS is off (AIS_PROVIDER=none), so all traffic is simulated' : 'No AISSTREAM_API_KEY in .env, so all traffic is simulated';
   else if (ais.state === 'connecting') msg = ais.msg || `Connecting to ${SOURCE_NAME}…` + (ais.error ? ` (${ais.error})` : '');
   else msg = `LIVE AIS: ${fresh} vessel${fresh === 1 ? '' : 's'} in Boka`;
-  return { type: 'status', state: ais.state, msg, vessels: fresh, messages: ais.count, error: ais.error, source: SOURCE_NAME, attribution: ais.attribution };
+  return { type: 'status', state: ais.state, msg, vessels: fresh, messages: ais.count, error: ais.error, source: SOURCE_NAME, attribution: ais.attribution, weather: weatherStatus() };
 }
 
 function vesselsMsg() {
@@ -258,6 +262,28 @@ function vesselsMsg() {
     });
   }
   return { type: 'vessels', vessels: list };
+}
+
+// ---------------------------------------------------------------- weather
+let weatherFrame = null; // latest wire frame, relayed as is
+const wx = { state: 'connecting', msg: '', error: '' };
+function weatherStatus() {
+  return { state: wx.state, msg: wx.msg, error: wx.error || undefined, source: weatherFrame?.source || null, seq: weatherFrame?.seq ?? null, t: weatherFrame?.t ?? null };
+}
+function connectWeather() {
+  startWeather(
+    BBOX,
+    (frame) => {
+      weatherFrame = frame;
+      game.setWeather(frame);
+      console.log(`[weather] seq ${frame.seq} ${frame.source}: ${summarize(frame)}`);
+    },
+    (st) => {
+      wx.state = st.state;
+      wx.msg = st.msg || '';
+      wx.error = st.error || '';
+    }
+  );
 }
 
 // ---------------------------------------------------------------- http + ws
@@ -313,7 +339,7 @@ if (!PROD) {
 const wss = new WebSocketServer({ noServer: true });
 const gameWss = new WebSocketServer({ noServer: true });
 // The bay opens in the lobby; players pick the mode there. GAME_MODE only sets which one is picked first.
-const game = createGame(vesselList, (process.env.GAME_MODE || '').trim().toLowerCase() || undefined);
+const game = createGame(vesselList, (process.env.GAME_MODE || '').trim().toLowerCase() || undefined, () => weatherFrame);
 server.on('upgrade', (req, socket, head) => {
   const pathName = (req.url || '').split('?')[0];
   if (pathName === '/ais') {
@@ -344,6 +370,7 @@ bootBay();
 
 loadSnapshot();
 connectAis();
+connectWeather();
 server.listen(PORT, () => {
   console.log(`\n  DOSADA running at  http://localhost:${PORT}\n`);
   console.log(`  Live vessels: ${PROVIDER === 'none' ? 'off (simulated only)' : SOURCE_NAME}\n`);

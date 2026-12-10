@@ -7,6 +7,7 @@ A dumb three.js game. You jet-surf through Boka Kotorska with a short-range bazo
 ```bash
 npm install
 npm start            # → http://localhost:5173
+npm test             # weather unit tests (node --test)
 ```
 
 On the first start, the server downloads the real Boka coastline from OpenStreetMap (Overpass API) and caches it in `cache/coastline.json`.
@@ -20,6 +21,35 @@ Real vessels come from **Open Waters AIS** (https://openwaters.io/ais/), an open
 - Open Waters asks clients to name themselves: set `OPENWATERS_CONTACT` in `.env` to a URL or email and it goes into the User-Agent. `OPENWATERS_API_KEY` (a free personal token) is optional.
 - Other sources, picked with `AIS_PROVIDER` in `.env` (see `.env.example`): `aistrail` (no key, but it only covers Nordic waters, so nothing in the Adriatic), `aisstream` (needs `AISSTREAM_API_KEY`; the service shuts down on 31 Dec 2026) or `none`.
 - The data is not for navigation, and the on-screen credit line names the sources Open Waters reports.
+
+## Live weather
+
+The bay has the real weather, more or less as it is right now: rain moving across the water, cloud, wind, fog, and lightning in a storm. Every player sees the same rain, clouds and strikes at the same moment. The top-right pill says what it's like where you are (e.g. "Light rain · SE 9 kt") and where the data comes from (LIVE, MODEL, or a preset name). The minimap shows the rain radar.
+
+The server polls three free sources, none needs a key:
+
+- **Radar**, every 5 min: the EUMETNET OPERA European radar composite (1 km, CC BY 4.0). The files appear about 15–20 min after their time stamp, so the rain on screen is that far behind. The server compares two composites to see which way the rain moves, and the game keeps moving it forward from there.
+- **Model**, every 15 min: Open-Meteo with the ItaliaMeteo-ARPAE ICON-2I model (2 km, CC BY 4.0) at 25 points over the bay: cloud layers, wind, gusts, rain, lightning potential. Open-Meteo's free tier is for non-commercial use only. If the radar is down, the rain comes from the model instead (MODEL in the pill).
+- **METAR**, every 10 min: Tivat airport (LYTV) from aviationweather.gov. The observed wind, gusts and visibility correct the model.
+
+Each source fails on its own and retries with backoff. The last frame is cached in `cache/weather.json` and reused after a restart if it's under an hour old.
+
+What it does in the game:
+
+- **Wind** pushes surfers sideways (15% of the wind, at most 3 m/s), and makes rockets and nets drift in flight. On a calm day there is no drift.
+- **Fog and rain** shorten how far you can see. Heavy rain cuts the view even when the air is otherwise clear.
+- Storms darken the sky, roughen the sea, and bring lightning with thunder that arrives late from far strikes.
+
+Settings in `.env` (see `.env.example`):
+
+- `WEATHER_PROVIDER`: `live` (default) or `none` (calm and clear, no network).
+- `WEATHER_PRESET`: `clear`, `rain`, `storm`, `fog` or `bura`. A fixed synthetic weather with no network, shared by all players and used for wind physics too. It overrides `WEATHER_PROVIDER`.
+- `WEATHER_CONTACT`: a URL or email for the User-Agent sent to the weather services.
+- `WEATHER_POLL_MS`: radar poll interval (default 300000). METAR scales with it; the model is never polled faster than every 15 min.
+
+Add `?weather=storm` (or `clear`, `rain`, `fog`, `bura`) to the game URL to preview a preset in your own browser only. It changes the look, not the wind physics, which stay on the server's weather.
+
+The weather is for fun: it is not for navigation and it is not a forecast.
 
 ## Controls
 
@@ -54,9 +84,13 @@ Every sinking raises your heat (★). At 2★ the harbour police come after you 
 
 ## Files
 
-- `server.js`: Vite dev server + coastline cache + live AIS relay (`openwaters.js`, `aistrail.js`, or aisstream.io)
+- `server.js`: Vite dev server + coastline cache + live AIS relay (`openwaters.js`, `aistrail.js`, or aisstream.io) + weather relay
 - `src/world.js`: coastline → water mask (flood fill) → terrain, villages, minimap
 - `src/boats.js`: live and simulated traffic, police AI, sinking
+- `weather.js`: weather poller on the server (OPERA radar, Open-Meteo, METAR) that builds the frames
+- `src/sim/weather.js`: frame format and the shared weather maths (rain, wind, lightning, presets), used by server and browser
+- `src/weatherfx.js`: sky, light, fog, sea, lightning and minimap radar from the frames
+- `src/rain.js`: the falling rain around the camera
 - `src/player.js`, `src/models.js`, `src/fx.js`, `src/audio.js`, `src/main.js`
 
 Delete `cache/coastline.json` to re-download the coastline. If the server can't reach OpenStreetMap, the browser downloads the coastline itself and sends it to the server to cache. The reason the server failed is in the terminal log.

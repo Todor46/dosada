@@ -13,6 +13,9 @@ import { RemoteSurfers, RocketViews, NetViews, setSurferLabel } from './views.js
 import { makeNetWrap } from './models.js';
 import { FLAVOUR, typeLabel } from './sim/boatdata.js';
 import { STEP, stepPlayer, spawnPose, NET_COOLDOWN, SMUGGLER } from './sim/step.js';
+import { describe } from './sim/weather.js';
+import { createWeather } from './weatherfx.js';
+import { createRain } from './rain.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -52,13 +55,13 @@ su.rayleigh.value = 1.4;
 su.mieCoefficient.value = 0.005;
 su.mieDirectionalG.value = 0.8;
 su.sunPosition.value.copy(sun);
+// The environment map is baked from envScene (holding the sky) by the weather, which patches the sky
+// shader first and re-bakes when the cloud cover changes a lot.
 const pmrem = new THREE.PMREMGenerator(renderer);
 const envScene = new THREE.Scene();
-envScene.add(sky);
-scene.environment = pmrem.fromScene(envScene).texture;
-scene.add(sky);
 
-scene.add(new THREE.HemisphereLight(0xcfe6ff, 0x3a4a2a, 0.9));
+const hemiLight = new THREE.HemisphereLight(0xcfe6ff, 0x3a4a2a, 0.9);
+scene.add(hemiLight);
 const sunLight = new THREE.DirectionalLight(0xfff1dc, 2.6);
 sunLight.position.copy(sun).multiplyScalar(1000);
 scene.add(sunLight);
@@ -76,6 +79,13 @@ const water = new Water(new THREE.PlaneGeometry(100000, 100000), {
 water.rotation.x = -Math.PI / 2;
 water.material.uniforms.size.value = 2.5;
 scene.add(water);
+
+const net = createNet();
+const weather = createWeather({ scene, renderer, camera, sky, water, sunLight, hemiLight, pmrem, envScene, sharedNow: () => net.sharedNow(), audio });
+const rain = createRain(scene);
+// ?weather=storm|rain|fog|bura|clear previews a preset locally (wind physics stays on the server's frames)
+const WX_PARAM = new URLSearchParams(location.search).get('weather');
+if (WX_PARAM) weather.force(WX_PARAM);
 
 const fx = new FX(scene);
 fx.setPixelHeight(renderer.domElement.height);
@@ -107,7 +117,6 @@ let acceptTick = 0;
 let overGen = 0;
 const deadRockets = new Set();
 
-const net = createNet();
 // Latest lobby state from the server: phase ('lobby' | 'playing'), picked mode, who's named.
 let lobby = null;
 net.on('welcome', (m) => {
@@ -120,6 +129,10 @@ net.on('lobby', (m) => onLobby(m));
 net.on('chat', (m) => addChat(m));
 net.on('snap', (snap) => reconcile(snap));
 net.on('event', (ev) => onGameEvent(ev));
+net.on('weather', (f) => {
+  weather.setFrame(f);
+  renderFeed();
+});
 net.on('full', (m) => {
   $('loading').classList.remove('hidden');
   $('start').classList.add('hidden');
@@ -174,7 +187,7 @@ $('pname').addEventListener('keydown', (e) => {
       if (state.mode === 'menu') start();
     }, 400);
   }
-  window.__dosada = { world, boats, player, state, scene, camera, fx, net };
+  window.__dosada = { world, boats, player, state, scene, camera, fx, net, weather, rain };
 })();
 
 // AIS is status-only now. The server applies vessel positions to the shared bay.
@@ -522,7 +535,7 @@ function reconcile(snap) {
     return;
   }
   const sim = motionFrom(me);
-  for (const inp of history) stepPlayer(sim, STEP, inp, world);
+  for (const inp of history) stepPlayer(sim, STEP, inp, world, weather.env);
   // Only the server knows when a net lands, so always take its slow timer (and the refuels).
   player.netT = sim.netT;
   player.fuel = sim.fuel;
@@ -732,7 +745,9 @@ function renderFeed() {
   const live = feedStatus.state === 'live';
   $('feed').classList.toggle('live', live && feedStatus.vessels > 0);
   $('feedtxt').textContent = feedStatus.msg;
-  if (feedStatus.source && feedStatus.source !== 'none') $('attrib').textContent = `Coastline © OpenStreetMap contributors · Vessel data: ${feedStatus.attribution || feedStatus.source} (not for navigation)`;
+  const wxCredit = weather.frame?.attribution ? ` · Weather: ${weather.frame.attribution}` : '';
+  if (feedStatus.source && feedStatus.source !== 'none') $('attrib').textContent = `Coastline © OpenStreetMap contributors · Vessel data: ${feedStatus.attribution || feedStatus.source} (not for navigation)${wxCredit}`;
+  else $('attrib').textContent = `Coastline © OpenStreetMap contributors · Vessel data: AIS Trail${wxCredit}`;
   const sf = $('startfeed');
   if (sf)
     sf.innerHTML =
@@ -769,6 +784,7 @@ function updateHud(dt, stats) {
   }
   ammoEl.innerHTML = s;
   updateNetHud();
+  updateWxHud();
   $('fuelwrap').classList.toggle('hidden', player.role !== 'smuggler');
   if (player.role === 'smuggler') {
     $('fuel').firstChild.style.width = (player.fuel ?? 1) * 100 + '%';
@@ -813,6 +829,21 @@ function updateHud(dt, stats) {
   $('goallbl').textContent = '🎯 TARGET';
   renderBoard();
   renderFeed();
+}
+
+// Weather pill: the shared description at our spot plus where the data came from.
+function updateWxHud() {
+  const x = player ? player.x : camera.position.x,
+    z = player ? player.z : camera.position.z;
+  const F = weather.frame;
+  const txt = F || weather.source ? describe(F, x, z, net.sharedNow()) : '';
+  const tag = weather.source;
+  const el = $('wx');
+  el.classList.toggle('hidden', !txt);
+  $('wxtxt').textContent = txt;
+  $('wxsrc').textContent = tag;
+  const sw = $('startwx');
+  if (sw) sw.textContent = txt ? `Weather on the bay: ${txt}${tag ? ' · ' + tag : ''}` : '';
 }
 
 const fmtD = (d) => (d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m');
@@ -944,6 +975,12 @@ function drawMinimap() {
     rc = R / world.CELL;
   mm.imageSmoothingEnabled = true;
   mm.drawImage(world.mapCanvas, cx - rc, cz - rc, rc * 2, rc * 2, 0, 0, S, S);
+  // Rain radar over the map, moved along with the rain since the frame's time.
+  const rad = weather.radarCanvas(world);
+  if (rad) {
+    const pxW = rad.canvas.width / rad.w;
+    mm.drawImage(rad.canvas, (player.x - R - rad.dx - rad.x0) * pxW, (player.z - R - rad.dz - rad.z0) * pxW, 2 * R * pxW, 2 * R * pxW, 0, 0, S, S);
+  }
   for (const b of boats.boats.values()) {
     const x = S / 2 + (b.x - player.x) * k,
       y = S / 2 + (b.z - player.z) * k;
@@ -1096,7 +1133,7 @@ function stepLocal(dt, playing) {
       net.send({ type: 'input', ...rec });
     }
     const keep = { ammo: player.ammo, reload: player.reload, cool: player.cool, health: player.health, alive: player.alive, hurtT: player.hurtT };
-    stepPlayer(player, STEP, pin, world);
+    stepPlayer(player, STEP, pin, world, weather.env);
     Object.assign(player, keep);
     const armed = player.role === 'smuggler' ? player.cool <= 0 : player.role !== 'police';
     if (playing && pin.fire && armed && performance.now() >= nextShot && player.ammo > 0 && player.reload <= 0 && player.alive) {
@@ -1113,10 +1150,17 @@ renderer.setAnimationLoop(() => {
   clock.update();
   const dt = Math.min(0.05, clock.getDelta());
   const t = clock.getElapsed();
-  water.material.uniforms.time.value += dt * 0.6;
+  water.material.uniforms.time.value += dt * weather.waterTimeScale;
+  fpsAcc += dt;
+  fpsN++;
+  if (fpsAcc >= 1) {
+    fps = fpsN / fpsAcc;
+    fpsAcc = fpsN = 0;
+  }
   if (!world || !player) {
     camera.position.set(0, 40, 200);
     camera.lookAt(0, 0, 0);
+    stepWeather(dt);
     renderer.render(scene, camera);
     return;
   }
@@ -1165,9 +1209,16 @@ renderer.setAnimationLoop(() => {
 
   fx.update(dt);
   updateCamera(dt, t);
+  stepWeather(dt);
   if (playing) {
     updateHud(dt, boatStats());
     if (frame % 3 === 0) drawMinimap();
+  } else {
+    wxHudT -= dt;
+    if (wxHudT <= 0) {
+      wxHudT = 0.5;
+      updateWxHud();
+    }
   }
   if (playing && !player.alive && isSmuggler()) {
     // Smuggler Run brings everyone back on its own: no game-over screen.
@@ -1195,6 +1246,47 @@ renderer.setAnimationLoop(() => {
   frame++;
   renderer.render(scene, camera);
 });
+
+// Weather at the camera, then the rain box and the ambience (also in the lobby: it's the bay's weather).
+let wxHudT = 0;
+let fps = 60,
+  fpsAcc = 0,
+  fpsN = 0;
+function stepWeather(dt) {
+  weather.update(dt, camera.position.x, camera.position.z);
+  const L = weather.local;
+  const rainK = Math.min(1, Math.log1p(L.rain) / Math.log1p(40)); // 1 mm/h ~ 0.19, 5 ~ 0.49, 40 = 1
+  rain.update(dt, camera, rainK, L.wind.u, L.wind.v, net.sharedNow() / 1000, 1 - 0.6 * Math.max(L.cloud * 0.6, L.storm), weather.flash);
+  audio.setRain(rainK);
+  audio.setWind(Math.min(1, (L.wind.speed + 0.4 * L.gust) / 22));
+}
+
+// For automated checks: a compact snapshot of what is on screen.
+window.render_game_to_text = () => {
+  const L = weather.local;
+  const r2 = (v) => Math.round(v * 100) / 100;
+  return JSON.stringify({
+    mode: state.mode,
+    player: player ? { x: r2(player.x), z: r2(player.z), speed: r2(player.speed) } : null,
+    weather: {
+      rain: r2(L.rain),
+      cloud: r2(L.cloud),
+      low: r2(L.low),
+      wind: { u: r2(L.wind.u), v: r2(L.wind.v), speed: r2(L.wind.speed) },
+      gust: r2(L.gust),
+      vis: Math.round(L.vis),
+      storm: r2(L.storm),
+      ...weather.state,
+      text: $('wxtxt').textContent,
+      tag: weather.source,
+    },
+    fog: { near: Math.round(scene.fog.near), far: Math.round(scene.fog.far) },
+    rainDrops: rain.count,
+    exposure: r2(renderer.toneMappingExposure),
+    clock: net.clock,
+    fps: Math.round(fps),
+  });
+};
 
 // Kotor port in Smuggler Run: a gold light column and a ring on the water, seen from across the bay.
 function updateBeacon(t) {
