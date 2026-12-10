@@ -7,10 +7,28 @@ A dumb three.js game. You jet-surf through Boka Kotorska with a short-range bazo
 ```bash
 npm install
 npm start            # → http://localhost:5173
-npm test             # weather and sun unit tests (node --test)
+npm test             # weather, sun and terrain unit tests (node --test)
 ```
 
 On the first start, the server downloads the real Boka coastline from OpenStreetMap (Overpass API) and caches it in `cache/coastline.json`.
+
+## Terrain
+
+The hills are the real ones: Lovćen, Orjen, Vrmac and the walls above Kotor and Risan stand where they are. The heights come from the Copernicus DEM GLO-90 (3 arc-second, about 90 m), cropped to the bay plus the drawn margin (lat 42.30–42.60, lon 18.40–18.88) and baked into `data/boka-dem.bin` (about 410 KB, in the repo, so there is nothing to download). The server reads it at start-up for rocket hits on the hills and serves the same bytes to the browser at `/api/terrain`, so both see the same ground. If the file is missing, both fall back to invented noise hills.
+
+The coastline still comes from OpenStreetMap. The land rises from the waterline to the DEM height over the first 75 m, so the two coastlines don't leave steps or holes at the shore. The DEM has no depths: the sea floor is still invented.
+
+To re-bake, download the tile (about 3 MB, no account needed) from
+`https://copernicus-dem-90m.s3.amazonaws.com/Copernicus_DSM_COG_30_N42_00_E018_00_DEM/Copernicus_DSM_COG_30_N42_00_E018_00_DEM.tif`
+and run:
+
+```bash
+node tools/bake-terrain.js path/to/Copernicus_DSM_COG_30_N42_00_E018_00_DEM.tif
+```
+
+It prints the size, the height range and a few spot heights.
+
+Terrain credit, as Copernicus requires it: produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved. The on-screen credit line carries a short form.
 
 ## Live boats
 
@@ -95,8 +113,10 @@ Every sinking raises your heat (★). At 2★ the harbour police come after you 
 
 ## Files
 
-- `server.js`: Vite dev server + coastline cache + live AIS relay (`openwaters.js`, `aistrail.js`, or aisstream.io) + weather relay
+- `server.js`: Vite dev server + coastline cache + terrain heights + live AIS relay (`openwaters.js`, `aistrail.js`, or aisstream.io) + weather relay
 - `src/world.js`: coastline → water mask (flood fill) → terrain, villages, minimap
+- `src/sim/watermask.js`: the water mask and the terrain heights (real DEM or noise), used by server and browser
+- `src/sim/dem.js`: reads `data/boka-dem.bin` and samples heights by lat/lon; `tools/bake-terrain.js` makes that file from a Copernicus tile
 - `src/boats.js`: live and simulated traffic, police AI, sinking
 - `weather.js`: weather poller on the server (OPERA radar, Open-Meteo, METAR) that builds the frames
 - `src/sim/weather.js`: frame format and the shared weather maths (rain, wind, lightning, presets), used by server and browser

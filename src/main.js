@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Water } from 'three/addons/objects/Water.js';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { buildWorld } from './world.js';
+import { parseDem } from './sim/dem.js';
 import { angleDiff, clamp, rand } from './geo.js';
 import { BoatPuppets } from './boats.js';
 import { Player, MAG, MAX_BOOST } from './player.js';
@@ -158,6 +159,14 @@ $('pname').addEventListener('keydown', (e) => {
 });
 
 (async function boot() {
+  // real heights in parallel with the coastline; any failure just means synthetic hills
+  const demPromise = fetch('/api/terrain')
+    .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then(parseDem)
+    .catch((e) => {
+      console.warn('terrain heights unavailable, using synthetic hills:', e.message);
+      return null;
+    });
   let coast = null;
   try {
     const r = await fetch('/api/coastline');
@@ -169,7 +178,7 @@ $('pname').addEventListener('keydown', (e) => {
   if (!coast?.ways?.length) coast = await coastlineFromBrowser();
   $('loadtxt').textContent = 'Raising the mountains of Boka…';
   await new Promise((r) => setTimeout(r, 30));
-  world = buildWorld(coast?.ways);
+  world = buildWorld(coast?.ways, await demPromise);
   scene.add(world.terrain, world.houses);
 
   boats = new BoatPuppets(scene, fx);
@@ -754,8 +763,10 @@ function renderFeed() {
   $('feed').classList.toggle('live', live && feedStatus.vessels > 0);
   $('feedtxt').textContent = feedStatus.msg;
   const wxCredit = weather.frame?.attribution ? ` · Weather: ${weather.frame.attribution}` : '';
-  if (feedStatus.source && feedStatus.source !== 'none') $('attrib').textContent = `Coastline © OpenStreetMap contributors · Vessel data: ${feedStatus.attribution || feedStatus.source} (not for navigation)${wxCredit}`;
-  else $('attrib').textContent = `Coastline © OpenStreetMap contributors · Vessel data: AIS Trail${wxCredit}`;
+  // full Copernicus credit is in the README
+  const demCredit = world?.demSource === 'synthetic' ? '' : ' · Terrain: Copernicus DEM © DLR e.V., © Airbus DS, provided under COPERNICUS by the EU and ESA';
+  if (feedStatus.source && feedStatus.source !== 'none') $('attrib').textContent = `Coastline © OpenStreetMap contributors${demCredit} · Vessel data: ${feedStatus.attribution || feedStatus.source} (not for navigation)${wxCredit}`;
+  else $('attrib').textContent = `Coastline © OpenStreetMap contributors${demCredit} · Vessel data: AIS Trail${wxCredit}`;
   const sf = $('startfeed');
   if (sf)
     sf.innerHTML =

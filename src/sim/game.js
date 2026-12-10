@@ -34,7 +34,8 @@ function segDist(px, pz, ax, az, bx, bz) {
 // or playing the picked mode. Anyone with a name can change the mode, start, or stop.
 // timeOfDay: the server's TIME_OF_DAY setting (parseTimeOfDay in sun.js), sent in `welcome` so every
 // client derives the same sky time from the shared clock.
-export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mode: 'real' }) {
+// dem: parseDem() result for the real land heights (rocket-vs-hill hits), or null for synthetic ones.
+export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mode: 'real' }, dem = null) {
   const players = new Map();
   const rockets = [];
   const nets = [];
@@ -195,7 +196,7 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
 
   function setWays(ways) {
     if (world?.source === 'osm') return;
-    const mask = buildWaterMask(ways);
+    const mask = buildWaterMask(ways, dem);
     world = mask;
     fleet = newFleet();
     rockets.length = 0;
@@ -205,7 +206,7 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
       place(p);
       if (!p.joined) p.playing = false;
     }
-    console.log(`[game] water mask ${mask.source}, ${(mask.waterFrac * 100).toFixed(1)}% water, ${mask.cols}×${mask.rows}`);
+    console.log(`[game] water mask ${mask.source}, ${(mask.waterFrac * 100).toFixed(1)}% water, ${mask.cols}×${mask.rows}, terrain ${mask.demSource}`);
   }
 
   function snapshotPlayer(p) {

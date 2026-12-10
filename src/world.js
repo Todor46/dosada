@@ -1,5 +1,5 @@
-// Builds Boka Bay from the real OSM coastline.
-// The water mask lives in sim/watermask.js so the server ticks the same shore.
+// Builds Boka Bay from the real OSM coastline and, when the server has it, the real Copernicus heights.
+// The water mask and heights live in sim/watermask.js so the server ticks the same shore and hills.
 // Terrain meshes, houses, and the minimap stay in the browser.
 import * as THREE from 'three';
 import { clamp } from './geo.js';
@@ -10,9 +10,11 @@ export { CELL };
 const MARGIN = 3500; // terrain drawn beyond the playable box
 const MESH_STEP = 60;
 
-export function buildWorld(ways) {
-  const api = buildWaterMask(ways);
+// dem: parseDem() result, or null for synthetic hills
+export function buildWorld(ways, dem = null) {
+  const api = buildWaterMask(ways, dem);
   if (api.source === 'fallback') console.warn('coastline mask looks wrong or missing, using fallback');
+  if (api.demSource !== 'copernicus') console.warn('no terrain heights from the server, using synthetic hills');
   api.terrain = buildTerrainMesh(api);
   api.houses = buildHouses(api, api.landDist, api.water);
   // 0 by day .. 1 at night: lit windows in the villages
@@ -49,6 +51,7 @@ function buildTerrainMesh(world) {
     green = new THREE.Color(0.17, 0.27, 0.11),
     olive = new THREE.Color(0.33, 0.37, 0.2),
     rock = new THREE.Color(0.55, 0.53, 0.49),
+    lime = new THREE.Color(0.7, 0.68, 0.62),
     deep = new THREE.Color(0.2, 0.3, 0.28);
   for (let j = 0; j < vz; j++)
     for (let i = 0; i < vx; i++) {
@@ -63,9 +66,12 @@ function buildTerrainMesh(world) {
       if (h < 0) c.copy(deep);
       else if (h < 7) c.copy(sand);
       else {
+        // dark maquis low down, drier scrub higher, grey cliffs where it's steep, and the bare pale
+        // karst of Lovćen and Orjen on top (real heights run to ~1900 m, so the thresholds sit high)
         c.copy(green).lerp(olive, nse);
-        c.lerp(rock, clamp((slope - 0.55) * 1.6, 0, 1));
-        c.lerp(rock, clamp((h - 650) / 500, 0, 0.85));
+        c.lerp(olive, clamp((h - 300) / 700, 0, 0.5));
+        c.lerp(rock, clamp((slope - 0.6) * 1.4, 0, 0.9));
+        c.lerp(lime, clamp((h - 900) / 700, 0, 0.85) * (0.65 + 0.35 * nse));
       }
       col[k * 3] = c.r;
       col[k * 3 + 1] = c.g;

@@ -1,6 +1,7 @@
 // DOSADA relay server
 // - serves the game (Vite middleware in dev, ./dist in --prod)
 // - GET /api/coastline : real Boka Bay coastline from OpenStreetMap (Overpass), cached to ./cache
+// - GET /api/terrain   : real land heights (data/boka-dem.bin, baked from Copernicus GLO-90), 404 if missing
 // - WS  /ais           : live vessel positions relayed from aisstream.io (needs AISSTREAM_API_KEY)
 // - WS  /game          : shared bay. Clients send inputs; the server ticks at 20 Hz. Also relays live
 //                        weather frames (OPERA radar + Open-Meteo + METAR, see weather.js) and answers
@@ -16,6 +17,7 @@ import { startOpenWaters } from './openwaters.js';
 import { startWeather, summarize } from './weather.js';
 import { createGame } from './src/sim/game.js';
 import { parseTimeOfDay } from './src/sim/sun.js';
+import { parseDem } from './src/sim/dem.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 loadDotEnv(path.join(__dirname, '.env'));
@@ -35,6 +37,21 @@ if (TIME_OF_DAY.error) console.warn('[time]', TIME_OF_DAY.error);
 const { error: _timeError, ...timeSetting } = TIME_OF_DAY;
 const CACHE = path.join(__dirname, 'cache');
 fs.mkdirSync(CACHE, { recursive: true });
+
+// ---------------------------------------------------------------- terrain
+// Read once: the server's rocket-vs-hill checks and the browser's mesh use the same bytes.
+const { bytes: demBytes, dem } = loadDem(path.join(__dirname, 'data', 'boka-dem.bin'));
+function loadDem(file) {
+  try {
+    const bytes = fs.readFileSync(file);
+    const dem = parseDem(bytes);
+    console.log(`[terrain] ${dem.cols}x${dem.rows} Copernicus heights from ${path.relative(__dirname, file)}`);
+    return { bytes, dem };
+  } catch (e) {
+    console.warn('[terrain] no real heights, using synthetic hills:', e.message);
+    return { bytes: null, dem: null };
+  }
+}
 
 // ---------------------------------------------------------------- coastline
 let coastPromise = null;
@@ -327,6 +344,11 @@ const server = http.createServer(async (req, res) => {
       return json(res, 502, { error: String(e?.message || e) });
     }
   }
+  if (url === '/api/terrain') {
+    if (!demBytes) return json(res, 404, { error: 'data/boka-dem.bin missing or unreadable' });
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': demBytes.length, 'Cache-Control': 'no-cache' });
+    return res.end(demBytes);
+  }
   if (url === '/api/status') return json(res, 200, statusMsg());
   if (PROD || !vite) return serveStatic(url, res);
   vite.middlewares(req, res);
@@ -344,7 +366,7 @@ if (!PROD) {
 const wss = new WebSocketServer({ noServer: true });
 const gameWss = new WebSocketServer({ noServer: true });
 // The bay opens in the lobby; players pick the mode there. GAME_MODE only sets which one is picked first.
-const game = createGame(vesselList, (process.env.GAME_MODE || '').trim().toLowerCase() || undefined, () => weatherFrame, timeSetting);
+const game = createGame(vesselList, (process.env.GAME_MODE || '').trim().toLowerCase() || undefined, () => weatherFrame, timeSetting, dem);
 server.on('upgrade', (req, socket, head) => {
   const pathName = (req.url || '').split('?')[0];
   if (pathName === '/ais') {

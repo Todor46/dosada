@@ -1,10 +1,16 @@
-// Coastline -> water mask + distance field. No canvas and no Three.js, so Node and the browser agree.
-import { BBOX, toWorld, PLACES, clamp } from '../geo.js';
+// Coastline -> water mask + distance field + terrain heights. No canvas and no Three.js, so Node and
+// the browser agree. Land heights come from the real DEM (sim/dem.js) when we have it, else from noise.
+import { BBOX, toWorld, toGeo, PLACES, clamp } from '../geo.js';
 import { fbm } from '../noise.js';
 
 export const CELL = 15; // metres per mask cell
+const SHORE = 2.5; // land height at the waterline
+// Land climbs from SHORE to the DEM height over this many metres. The DEM's 90 m coast doesn't match
+// OSM's; this hides the seam without flattening the steep slopes above Kotor and Perast.
+const SHORE_BLEND = 75;
 
-export function buildWaterMask(ways) {
+// dem: optional parseDem() result. Without it the land is synthetic (fbm noise).
+export function buildWaterMask(ways, dem = null) {
   const nw = toWorld(BBOX.north, BBOX.west);
   const se = toWorld(BBOX.south, BBOX.east);
   const xmin = nw.x,
@@ -53,19 +59,50 @@ export function buildWaterMask(ways) {
     return j * cols + i;
   };
 
-  function heightAt(x, z) {
+  // The DEM has no bathymetry, so the sea floor is invented everywhere: deeper away from shore.
+  const seabed = (k) => -6 - Math.min(35, waterDist[k] * CELL * 0.08);
+  const xmax = xmin + cols * CELL,
+    zmax = zmin + rows * CELL;
+
+  function demHeight(x, z) {
+    const g = toGeo(x, z);
+    return dem.heightAtGeo(g.lat, g.lon);
+  }
+
+  function realHeightAt(x, z) {
     const k = cellClamped(x, z);
-    if (water[k]) return -6 - Math.min(35, waterDist[k] * CELL * 0.08);
+    if (x >= xmin && z >= zmin && x < xmax && z < zmax) {
+      if (water[k]) return seabed(k);
+      // clamp: land the DEM calls sea (OSM coast further out) must stay above the water plane
+      const h = Math.max(SHORE, demHeight(x, z));
+      const t = Math.min(1, (landDist[k] * CELL) / SHORE_BLEND);
+      return SHORE + (h - SHORE) * t * t * (3 - 2 * t);
+    }
+    // Margin outside the mask: no coastline here, so the DEM decides land and sea (it reads ~0 on
+    // water). Sea continues the edge cell's seabed if that is water, else deepens with distance.
+    const h = demHeight(x, z);
+    if (h > 0.5) return Math.max(SHORE, h);
+    if (water[k]) return seabed(k);
+    const out = Math.max(xmin - x, x - xmax, zmin - z, z - zmax, 0);
+    return -6 - Math.min(35, out * 0.08);
+  }
+
+  function syntheticHeightAt(x, z) {
+    const k = cellClamped(x, z);
+    if (water[k]) return seabed(k);
     const d = landDist[k] * CELL;
     const big = fbm(x * 0.00021 + 3.1, z * 0.00021 - 7.7, 4);
     const maxH = 160 + 1250 * Math.max(0, big - 0.25);
     const rise = 1 - Math.exp(-Math.pow(d / 900, 1.3));
     const detail = fbm(x * 0.0017, z * 0.0017, 3) - 0.5;
-    return 2.5 + maxH * rise + detail * 140 * Math.min(1, d / 300);
+    return SHORE + maxH * rise + detail * 140 * Math.min(1, d / 300);
   }
+  const heightAt = dem ? realHeightAt : syntheticHeightAt;
 
   const api = {
     source,
+    // where the land heights came from: the Copernicus DEM, or noise if the baked file was missing
+    demSource: dem ? 'copernicus' : 'synthetic',
     waterFrac: wet / n,
     xmin,
     zmin,
