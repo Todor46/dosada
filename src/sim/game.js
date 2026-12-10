@@ -32,7 +32,9 @@ function segDist(px, pz, ax, az, bx, bz) {
 
 // The bay is either in the lobby (boats idle in free roam behind the menu while people pick a mode)
 // or playing the picked mode. Anyone with a name can change the mode, start, or stop.
-export function createGame(getVessels, defaultMode, getWeather) {
+// timeOfDay: the server's TIME_OF_DAY setting (parseTimeOfDay in sun.js), sent in `welcome` so every
+// client derives the same sky time from the shared clock.
+export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mode: 'real' }) {
   const players = new Map();
   const rockets = [];
   const nets = [];
@@ -284,7 +286,7 @@ export function createGame(getVessels, defaultMode, getWeather) {
     players.set(id, p);
     if (world) place(p);
     p.playing = false;
-    send(ws, { type: 'welcome', id, tick: tickN, chat: chatLog });
+    send(ws, { type: 'welcome', id, tick: tickN, chat: chatLog, time: timeOfDay });
     send(ws, { type: 'weather', frame: weatherWire, now: Date.now() });
     send(ws, lobbyBody());
     if (world) {

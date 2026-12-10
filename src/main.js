@@ -16,6 +16,7 @@ import { STEP, stepPlayer, spawnPose, NET_COOLDOWN, SMUGGLER } from './sim/step.
 import { describe } from './sim/weather.js';
 import { createWeather } from './weatherfx.js';
 import { createRain } from './rain.js';
+import { createDayNight } from './daynight.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -46,7 +47,14 @@ const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xb7cadb, 2500, 30000);
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.5, 70000);
 
-const sun = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 22), THREE.MathUtils.degToRad(205));
+const net = createNet();
+// Sun, moon and stars at sky time (server clock + TIME_OF_DAY); weatherfx moves the lights with it.
+const dayNight = createDayNight({ sharedNow: () => net.sharedNow() });
+// ?time=HH:MM previews a Boka local time today, in this browser only
+const TIME_PARAM = new URLSearchParams(location.search).get('time');
+if (TIME_PARAM) dayNight.preview(TIME_PARAM);
+else dayNight.update(true);
+const sun = dayNight.B.sunDir;
 const sky = new Sky();
 sky.scale.setScalar(60000);
 const su = sky.material.uniforms;
@@ -80,8 +88,7 @@ water.rotation.x = -Math.PI / 2;
 water.material.uniforms.size.value = 2.5;
 scene.add(water);
 
-const net = createNet();
-const weather = createWeather({ scene, renderer, camera, sky, water, sunLight, hemiLight, pmrem, envScene, sharedNow: () => net.sharedNow(), audio });
+const weather = createWeather({ scene, renderer, camera, sky, water, sunLight, hemiLight, pmrem, envScene, sharedNow: () => net.sharedNow(), audio, dayNight });
 const rain = createRain(scene);
 // ?weather=storm|rain|fog|bura|clear previews a preset locally (wind physics stays on the server's frames)
 const WX_PARAM = new URLSearchParams(location.search).get('weather');
@@ -122,6 +129,7 @@ let lobby = null;
 net.on('welcome', (m) => {
   // After a reconnect, put our name back so we're in the lobby (or the game) again.
   if (myName) net.send({ type: 'play', name: myName });
+  dayNight.setSetting(m.time);
   chatLog.innerHTML = '';
   for (const c of m.chat || []) addChat(c);
 });
@@ -187,7 +195,7 @@ $('pname').addEventListener('keydown', (e) => {
       if (state.mode === 'menu') start();
     }, 400);
   }
-  window.__dosada = { world, boats, player, state, scene, camera, fx, net, weather, rain };
+  window.__dosada = { world, boats, player, state, scene, camera, fx, net, weather, rain, dayNight };
 })();
 
 // AIS is status-only now. The server applies vessel positions to the shared bay.
@@ -831,19 +839,20 @@ function updateHud(dt, stats) {
   renderFeed();
 }
 
-// Weather pill: the shared description at our spot plus where the data came from.
+// Weather pill: Boka time (sky time), the shared description at our spot, where the data came from.
 function updateWxHud() {
   const x = player ? player.x : camera.position.x,
     z = player ? player.z : camera.position.z;
   const F = weather.frame;
   const txt = F || weather.source ? describe(F, x, z, net.sharedNow()) : '';
   const tag = weather.source;
-  const el = $('wx');
-  el.classList.toggle('hidden', !txt);
-  $('wxtxt').textContent = txt;
+  const clock = dayNight.clock();
+  $('wx').classList.remove('hidden');
+  $('wxtxt').textContent = txt ? `${clock} · ${txt}` : clock;
   $('wxsrc').textContent = tag;
   const sw = $('startwx');
-  if (sw) sw.textContent = txt ? `Weather on the bay: ${txt}${tag ? ' · ' + tag : ''}` : '';
+  const ev = dayNight.nextEventText();
+  if (sw) sw.textContent = `${txt ? `Weather on the bay: ${txt}${tag ? ' · ' + tag : ''} · ` : ''}${clock} in Boka${ev ? ' · ' + ev : ''}`;
 }
 
 const fmtD = (d) => (d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m');
@@ -1256,7 +1265,11 @@ function stepWeather(dt) {
   weather.update(dt, camera.position.x, camera.position.z);
   const L = weather.local;
   const rainK = Math.min(1, Math.log1p(L.rain) / Math.log1p(40)); // 1 mm/h ~ 0.19, 5 ~ 0.49, 40 = 1
-  rain.update(dt, camera, rainK, L.wind.u, L.wind.v, net.sharedNow() / 1000, 1 - 0.6 * Math.max(L.cloud * 0.6, L.storm), weather.flash);
+  // streaks follow the time of day's ambient light (weather already dims them), so rain doesn't glow at night
+  const ambient = 0.3 + 0.7 * dayNight.B.daylight;
+  rain.update(dt, camera, rainK, L.wind.u, L.wind.v, net.sharedNow() / 1000, 1 - 0.6 * Math.max(L.cloud * 0.6, L.storm), weather.flash, ambient);
+  world?.setNight(dayNight.B.windows);
+  boats?.setNight(dayNight.B.navLights, renderer.domElement.height);
   audio.setRain(rainK);
   audio.setWind(Math.min(1, (L.wind.speed + 0.4 * L.gust) / 22));
 }
@@ -1280,13 +1293,31 @@ window.render_game_to_text = () => {
       text: $('wxtxt').textContent,
       tag: weather.source,
     },
-    fog: { near: Math.round(scene.fog.near), far: Math.round(scene.fog.far) },
+    fog: { near: Math.round(scene.fog.near), far: Math.round(scene.fog.far), color: '#' + scene.fog.color.getHexString() },
+    sky: skyText(),
     rainDrops: rain.count,
     exposure: r2(renderer.toneMappingExposure),
+    lights: { sun: r2(sunLight.intensity), sunColor: '#' + sunLight.color.getHexString(), hemi: r2(hemiLight.intensity), dir: [r2(sunLight.position.x / 1000), r2(sunLight.position.y / 1000), r2(sunLight.position.z / 1000)] },
     clock: net.clock,
     fps: Math.round(fps),
   });
 };
+
+function skyText() {
+  const D = dayNight.B;
+  const deg = (r) => Math.round((r * 1800) / Math.PI) / 10;
+  return {
+    time: dayNight.clock(),
+    t: Math.round(D.t),
+    setting: dayNight.setting.mode,
+    next: dayNight.nextEventText(),
+    sun: { az: deg(D.sun.az), el: deg(D.sun.el) },
+    moon: { az: deg(D.moon.az), el: deg(D.moon.el), phase: Math.round(D.moon.phase * 1000) / 1000, illum: Math.round(D.moon.illum * 1000) / 1000 },
+    daylight: Math.round(D.daylight * 100) / 100,
+    night: Math.round(D.night * 100) / 100,
+    moonLit: Math.round(D.moonLit * 100) / 100,
+  };
+}
 
 // Kotor port in Smuggler Run: a gold light column and a ring on the water, seen from across the bay.
 function updateBeacon(t) {
@@ -1306,7 +1337,10 @@ function updateBeacon(t) {
   }
   beacon.visible = true;
   beacon.position.set(port.x, 0, port.z);
-  beacon.children[0].material.opacity = 0.22 + Math.sin(t * 2) * 0.08;
+  // a little brighter at night, when it is the thing to steer for
+  const nb = 1 + 0.9 * dayNight.B.night;
+  beacon.children[0].material.opacity = (0.22 + Math.sin(t * 2) * 0.08) * nb;
+  beacon.children[1].material.opacity = Math.min(1, 0.55 * nb);
 }
 
 // ------------------------------------------------------------------ helpers

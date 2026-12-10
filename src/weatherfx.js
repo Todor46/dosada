@@ -11,6 +11,13 @@ const SAMPLE_DT = 0.1; // the frame is sampled at the camera at 10 Hz; per-frame
 const SMOOTH_T = 1.5; // s, smoothing of sampled values
 const REBAKE_LOOK = 0.15;
 const REBAKE_MS = 60000;
+const DEG = Math.PI / 180;
+const REBAKE_SUN = 2 * DEG; // sun moved this far since the last bake...
+const REBAKE_SUN_LOW = 0.5 * DEG; // ...or this far while it is within 8 deg of the horizon
+// night floor: whatever the weather, it never gets darker than this at night (docs/daynight.md)
+const HEMI_FLOOR = 0.5;
+const EXPOSURE_FLOOR = 0.75;
+const MOON_FLOOR = 0.4;
 const BOLT_RANGE = 12000;
 const BOLT_SEGS = 16;
 
@@ -20,6 +27,10 @@ const C_MIST_FOG = new THREE.Color(0xc2c8cd);
 const C_HEMI_GREY = new THREE.Color(0xaab6c2);
 const C_SUN_GREY = new THREE.Color(0xdfe3e8);
 const C_WATER_GREY = new THREE.Color(0x1b2a29);
+
+const C_NIGHT_CLOUD = new THREE.Color().setRGB(0.02, 0.024, 0.038); // linear, before tone mapping
+const RGB = ['r', 'g', 'b'];
+const lum = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -39,9 +50,42 @@ function hashN(a, b, c) {
 // wind drift instead (cloudOffset) and keep `time` only for the billowing. Then a weather grade:
 // storm dimming/desaturation, a horizon haze in the fog colour (the sky mesh isn't fogged, so a fog
 // bank would otherwise end at a bright horizon line) and a lightning flash.
+// The stock sky goes black once the sun is 2-3 deg down, so a night layer is added on top (see
+// docs/daynight.md): twilight glow, a dark blue floor, moonlit clouds, stars and a phased moon.
 const SKY_PATCHES = [
-  ['uniform float time;', 'uniform float time;\n\t\tuniform vec2 cloudOffset;\n\t\tuniform float wxDim;\n\t\tuniform vec3 wxTint;\n\t\tuniform float wxHaze;\n\t\tuniform vec3 wxFogColor;\n\t\tuniform float wxFlash;'],
+  [
+    'uniform float time;',
+    `uniform float time;
+		uniform vec2 cloudOffset;
+		uniform float wxDim;
+		uniform vec3 wxTint;
+		uniform float wxHaze;
+		uniform vec3 wxFogColor;
+		uniform float wxFlash;
+		uniform vec3 wxNightHor;
+		uniform vec3 wxNightZen;
+		uniform vec3 wxTwilight;
+		uniform vec3 wxNightCloud;
+		uniform vec3 wxMoonDir;
+		uniform float wxMoonSize;
+		uniform float wxMoonDisc;
+		uniform float wxMoonHalo;
+		uniform float wxStars;
+		uniform mat3 wxStarRot;
+		uniform float wxBake;
+
+		// sinless hash: the same stars on every GPU
+		float wxHash( vec3 p ) {
+			p = fract( p * 0.1031 );
+			p += dot( p, p.zyx + 31.32 );
+			return fract( ( p.x + p.y ) * p.z );
+		}`,
+  ],
   ['cloudUV += time * cloudSpeed;', 'cloudUV += cloudOffset;'],
+  ['// Clouds\n', 'float wxCloudA = 0.0;\n\t\t\t// Clouds\n'],
+  // clouds at night: dimly lit by the moon and the towns, not black cut-outs
+  ['cloudColor *= max( dayFactor, 0.03 );', 'cloudColor *= max( dayFactor, 0.03 );\n\t\t\t\tcloudColor += wxNightCloud * ( 1.0 - dayFactor );'],
+  ['texColor = mix( texColor, cloudAerial, alpha );', 'texColor = mix( texColor, cloudAerial, alpha );\n\t\t\t\twxCloudA = alpha;'],
   [
     'gl_FragColor = vec4( texColor, 1.0 );',
     `// weather grade (linear radiance, before tone mapping)
@@ -49,6 +93,47 @@ const SKY_PATCHES = [
 			texColor = mix( texColor, wxTint * wxLum, wxDim * 0.85 );
 			texColor *= 1.0 - 0.55 * wxDim;
 			texColor += wxFlash * vec3( 0.85, 0.9, 1.0 ) * 0.12;
+
+			// night layer (zero by day): floor gradient + twilight glow toward the sun
+			float wxUp = max( direction.y, 0.0 );
+			vec3 wxNight = mix( wxNightHor, wxNightZen, sqrt( wxUp ) );
+			vec2 wxSunH = vSunDirection.xz / max( length( vSunDirection.xz ), 1e-4 );
+			vec2 wxDirH = direction.xz / max( length( direction.xz ), 1e-4 );
+			float wxToSun = dot( wxSunH, wxDirH ) * 0.5 + 0.5;
+			wxNight += wxTwilight * ( 0.12 + 0.88 * wxToSun * wxToSun * wxToSun ) * exp( -wxUp * 8.0 );
+			float wxOpen = ( 1.0 - wxCloudA ) * ( 1.0 - wxDim ) * ( 1.0 - wxHaze ) * ( 1.0 - wxBake ) * smoothstep( -0.01, 0.02, direction.y );
+			// stars: one per lucky cell of a grid on the (sidereally turning) sphere
+			// (not in the water's mirror pass, whose camera is below the sea: rippled stars read as noise)
+			if ( wxStars * wxOpen > 0.0 && cameraPosition.y > 0.0 ) {
+				vec3 wxP = ( wxStarRot * direction ) * 260.0;
+				vec3 wxC = floor( wxP );
+				if ( wxHash( wxC ) > 0.984 ) {
+					vec3 wxS = normalize( wxC + 0.5 + ( vec3( wxHash( wxC + 17.0 ), wxHash( wxC + 31.0 ), wxHash( wxC + 53.0 ) ) - 0.5 ) * 0.5 ) * 260.0;
+					float wxPx = length( fwidth( wxP ) );
+					float wxR = max( 0.09, 0.8 * wxPx );
+					float wxMag = wxHash( wxC + 7.0 );
+					float wxB = ( 0.12 + 2.2 * pow( wxMag, 7.0 ) ) * ( 1.0 - smoothstep( 0.0, wxR, length( wxP - wxS ) ) );
+					vec3 wxTintS = mix( vec3( 1.0, 0.86, 0.72 ), vec3( 0.78, 0.87, 1.0 ), wxHash( wxC + 3.0 ) );
+					wxNight += wxTintS * wxB * wxStars * wxOpen * smoothstep( 0.0, 0.12, direction.y );
+				}
+			}
+			// moon: a disc lit on the side facing the real sun (so the phase is right), a faint halo
+			float wxCm = dot( direction, wxMoonDir );
+			wxNight += vec3( 0.75, 0.8, 0.9 ) * wxMoonHalo * exp( -( 1.0 - wxCm ) * 900.0 ) * ( 1.0 - 0.6 * wxCloudA ) * ( 1.0 - wxBake );
+			if ( wxCm > 0.995 && wxOpen > 0.0 ) {
+				vec3 wxO = ( direction - wxMoonDir * wxCm ) / wxMoonSize;
+				float wxR2 = dot( wxO, wxO );
+				if ( wxR2 < 1.0 ) {
+					vec3 wxNrm = wxO - wxMoonDir * sqrt( 1.0 - wxR2 );
+					float wxLit = smoothstep( -0.05, 0.05, dot( wxNrm, vSunDirection ) );
+					vec3 wxU = normalize( cross( wxMoonDir, vec3( 0.0, 1.0, 0.0 ) ) );
+					vec2 wxQ = vec2( dot( wxO, wxU ), dot( wxO, cross( wxU, wxMoonDir ) ) );
+					float wxMare = 0.8 + 0.2 * noise( wxQ * 2.7 + 4.0 );
+					float wxEdge = 1.0 - smoothstep( 1.0 - 4.0 * length( fwidth( wxO ) ), 1.0, sqrt( wxR2 ) );
+					wxNight += vec3( 1.0, 0.96, 0.88 ) * wxMoonDisc * ( wxLit * wxMare + 0.012 ) * wxEdge * wxOpen;
+				}
+			}
+			texColor += wxNight;
 			gl_FragColor = vec4( texColor, 1.0 );`,
   ],
   [
@@ -67,19 +152,36 @@ function patchSky(sky) {
   let src = m.fragmentShader;
   for (const [from, to] of SKY_PATCHES) {
     if (!src.includes(from)) {
-      console.warn(`weather: Sky shader no longer contains "${from}"; cloud drift / storm grade may be missing (three.js changed Sky.js)`);
+      console.warn(`weather: Sky shader no longer contains "${from.trim()}"; cloud drift / storm grade / night sky may be missing (three.js changed Sky.js)`);
       continue;
     }
     src = src.replace(from, to);
   }
   m.fragmentShader = src;
   const u = m.uniforms;
+  // The haze is mixed in after encoding, so it wants the fog colour in the space of whatever is being
+  // drawn: the screen (sRGB) or a render target (linear: the water's mirror, the environment bake).
+  // Without this the mirror got the sRGB value as linear and the hazy sea glowed, worst at night.
+  sky.onBeforeRender = (renderer, scene) => {
+    if (scene.fog) scene.fog.color.getRGB(u.wxFogColor.value, renderer.getRenderTarget() ? THREE.LinearSRGBColorSpace : renderer.outputColorSpace);
+  };
   u.cloudOffset = { value: new THREE.Vector2() };
   u.wxDim = { value: 0 };
   u.wxTint = { value: new THREE.Vector3(0.86, 0.9, 0.97) };
   u.wxHaze = { value: 0 };
   u.wxFogColor = { value: new THREE.Color() };
   u.wxFlash = { value: 0 };
+  u.wxNightHor = { value: new THREE.Color(0, 0, 0) };
+  u.wxNightZen = { value: new THREE.Color(0, 0, 0) };
+  u.wxTwilight = { value: new THREE.Color(0, 0, 0) };
+  u.wxNightCloud = { value: new THREE.Color(0, 0, 0) };
+  u.wxMoonDir = { value: new THREE.Vector3(0, -1, 0) };
+  u.wxMoonSize = { value: Math.sin(1.0 * DEG) }; // ~4x the real moon, so it reads on screen
+  u.wxMoonDisc = { value: 0 };
+  u.wxMoonHalo = { value: 0 };
+  u.wxStars = { value: 0 };
+  u.wxStarRot = { value: new THREE.Matrix3() };
+  u.wxBake = { value: 0 };
   m.needsUpdate = true;
 }
 
@@ -136,10 +238,13 @@ for (let v = 1; v < 255; v++) {
   RADAR_LUT[v * 4 + 3] = Math.round(255 * lerp(a[4], b[4], t));
 }
 
-export function createWeather({ scene, renderer, camera, sky, water, sunLight, hemiLight, pmrem, envScene, sharedNow, audio }) {
+export function createWeather({ scene, renderer, camera, sky, water, sunLight, hemiLight, pmrem, envScene, sharedNow, audio, dayNight }) {
   patchSky(sky);
   const su = sky.material.uniforms;
   const wu = water.material.uniforms;
+  const D = dayNight.B; // the clear-weather baseline for the sun and moon now
+  // The scene's starting values are the clear-noon look; the weather maths below is written against
+  // them, and the day/night baseline rescales the result (noon: unchanged).
   const base = {
     sun: sunLight.intensity,
     sunColor: sunLight.color.clone(),
@@ -176,17 +281,21 @@ export function createWeather({ scene, renderer, camera, sky, water, sunLight, h
   // ---------------------------------------------------------------- environment map
   let envRT = null;
   let bakeLook = 0;
+  let bakeEl = null;
   let bakeAt = -Infinity;
   let bakes = 0;
   function bake() {
     const flash = su.wxFlash.value;
     su.wxFlash.value = 0;
+    su.wxBake.value = 1; // no stars or moon disc in the environment light
+    bakeEl = D.sun.el;
     // a render target gets linear output, as three does for the fog uniform there
     scene.fog.color.getRGB(su.wxFogColor.value, THREE.LinearSRGBColorSpace);
     envScene.add(sky);
     const rt = pmrem.fromScene(envScene);
     scene.add(sky);
     su.wxFlash.value = flash;
+    su.wxBake.value = 0;
     scene.fog.color.getRGB(su.wxFogColor.value, renderer.outputColorSpace);
     if (envRT) envRT.dispose();
     envRT = rt;
@@ -195,6 +304,7 @@ export function createWeather({ scene, renderer, camera, sky, water, sunLight, h
     bakes++;
   }
   bake();
+  bakeEl = null; // baked before the first update set the sun: bake again then
 
   // ---------------------------------------------------------------- frames
   let prev = null,
@@ -282,6 +392,8 @@ export function createWeather({ scene, renderer, camera, sky, water, sunLight, h
     strikeGain = 0,
     strikeNear = 0;
   let flash = 0;
+  let flashBoost = 1;
+  const tmpColor = new THREE.Color();
 
   function queue(list) {
     for (const s of list) pending.push(s);
@@ -360,7 +472,7 @@ export function createWeather({ scene, renderer, camera, sky, water, sunLight, h
     let v = 0;
     if (age >= 0 && age < 2) for (let i = 0; i < pulses; i++) if (age >= pulseT[i]) v += pulseA[i] * Math.exp(-(age - pulseT[i]) / 0.085);
     flash = v * strikeGain;
-    bolt.intensity = flash * 6;
+    bolt.intensity = flash * 6 * flashBoost;
     boltMat.opacity = clamp01(v * 1.3) * (0.4 + 0.6 * strikeNear);
     if (boltMesh.visible && age > 1.5) boltMesh.visible = false;
   }
@@ -404,6 +516,7 @@ export function createWeather({ scene, renderer, camera, sky, water, sunLight, h
   // ---------------------------------------------------------------- per frame
   function update(dt, camX, camZ) {
     const now = sharedNow();
+    dayNight.update();
     pickFrames(now);
     sampleT -= dt;
     if (sampleT <= 0 || snap) {
@@ -437,8 +550,19 @@ export function createWeather({ scene, renderer, camera, sky, water, sunLight, h
     fogBase.lerp(fogTarget, k);
 
     // lightning (needs frames picked; adds to fog, sky, hemi light below)
+    const night = D.night;
+    flashBoost = 1 + 0.8 * night; // a strike reads stronger against a dark sky
     stepLightning(now, camX, camZ);
-    scene.fog.color.copy(fogBase).multiplyScalar(1 + flash * 0.6);
+    // fog: the weather's colour in noon terms, as a per-channel ratio to the clear noon fog, times
+    // the time of day's clear fog. Darkening ratios (storm) are softened at night: dark blue, never
+    // black; a fog bank at night is a little lighter (moon and town light scattered in it).
+    const glow = 1 + 0.45 * mist * night;
+    for (let i = 0; i < 3; i++) {
+      const c = RGB[i];
+      let r = fogBase[c] / base.fogColor[c];
+      if (r < 1) r = lerp(r, 1, 0.5 * night);
+      scene.fog.color[c] = D.fogColor[c] * r * glow * (1 + flash * 0.6) + flash * 0.05 * night;
+    }
     // three hands fog colour to shaders in the output colour space (fog mixes after encoding); match it
     scene.fog.color.getRGB(su.wxFogColor.value, renderer.outputColorSpace);
 
@@ -473,13 +597,33 @@ export function createWeather({ scene, renderer, camera, sky, water, sunLight, h
     su.wxFlash.value = flash;
     // the sun disc punches through even thick cloud (and glints off the water), so fade it out
     su.showSunDisc.value = 1 - smooth01((cloud - 0.3) / 0.5);
+    // sun, moon and the night layer: the baseline, flattened and dimmed by the weather
+    su.sunPosition.value.copy(D.sunDir);
+    su.wxMoonDir.value.copy(D.moonDir);
+    su.wxNightHor.value.copy(D.nightHor).multiplyScalar(1 + 0.15 * cloud);
+    su.wxNightZen.value.copy(D.nightZen).lerp(D.nightHor, 0.6 * cloud);
+    su.wxTwilight.value.copy(D.twilight).multiplyScalar(1 - 0.6 * cloud);
+    su.wxNightCloud.value.copy(C_NIGHT_CLOUD).multiplyScalar(night * (0.7 + 0.6 * D.moonUp * D.moon.illum) * (1 - 0.4 * storm) + flash * 0.3);
+    su.wxMoonDisc.value = D.moonDisc;
+    su.wxMoonHalo.value = D.moonHalo;
+    su.wxStars.value = D.stars;
+    su.wxStarRot.value.copy(D.starRot);
 
-    // light
-    sunLight.intensity = base.sun * (1 - 0.8 * cloud) * (1 - 0.25 * storm);
-    sunLight.color.copy(base.sunColor).lerp(C_SUN_GREY, cloud);
-    hemiLight.intensity = lerp(base.hemi, 0.55, Math.max(cloud, storm)) + flash * 1.6;
-    hemiLight.color.copy(base.hemiColor).lerp(C_HEMI_GREY, cloud);
-    renderer.toneMappingExposure = base.exposure - 0.06 * cloud - 0.12 * storm;
+    // light = baseline x weather. Weather factors are 1 in clear air and were fitted at noon, so clear
+    // noon and storm noon are what they were; at night the floors keep the bay readable.
+    const wSun = (1 - 0.8 * cloud) * (1 - 0.25 * storm);
+    const wMoon = (1 - 0.45 * cloud) * (1 - 0.2 * storm); // moonlight through cloud is diffused, not gone
+    sunLight.position.copy(D.lightDir).multiplyScalar(1000);
+    sunLight.intensity = Math.max(D.light * lerp(wSun, wMoon, D.moonLit), MOON_FLOOR * D.moonLit);
+    tmpColor.copy(C_SUN_GREY).multiplyScalar(lum(D.lightColor) / lum(base.sunColor));
+    sunLight.color.copy(D.lightColor).lerp(tmpColor, cloud * (1 - 0.6 * D.moonLit));
+    const wHemi = lerp(1, 0.55 / base.hemi, Math.max(cloud, storm));
+    hemiLight.intensity = Math.max(D.hemi * wHemi, HEMI_FLOOR * night) + flash * 1.6 * flashBoost;
+    tmpColor.copy(C_HEMI_GREY).multiplyScalar(lum(D.hemiColor) / lum(base.hemiColor));
+    hemiLight.color.copy(D.hemiColor).lerp(tmpColor, cloud * (1 - 0.5 * night));
+    hemiLight.groundColor.copy(D.hemiGround);
+    const wExp = 1 - (0.06 * cloud + 0.12 * storm) / base.exposure;
+    renderer.toneMappingExposure = Math.max(D.exposure * wExp, EXPOSURE_FLOOR * night);
 
     // water
     const sea = clamp01((local.wind.speed + 0.3 * local.gust) / 20);
@@ -491,12 +635,21 @@ export function createWeather({ scene, renderer, camera, sky, water, sunLight, h
     else sm.size += Math.max(-0.0005 * dt, Math.min(0.0005 * dt, sizeT - sm.size));
     wu.size.value = sm.size;
     waterTimeScale = 0.6 + 1.0 * sea;
-    wu.waterColor.value.copy(base.waterColor).lerp(C_WATER_GREY, cloud * 0.8);
-    wu.sunColor.value.copy(base.waterSun).multiplyScalar((1 - 0.85 * cloud) * (1 - 0.3 * storm) + flash * 0.5);
+    wu.waterColor.value.copy(base.waterColor).lerp(C_WATER_GREY, cloud * 0.8).multiplyScalar(D.water);
+    // the highlight is the sun's glitter by day and the moon's path at night
+    wu.sunDirection.value.copy(D.glintDir);
+    wu.sunColor.value.copy(D.glint).multiplyScalar((1 - 0.85 * cloud) * (1 - 0.3 * storm));
+    wu.sunColor.value.r += base.waterSun.r * flash * 0.5;
+    wu.sunColor.value.g += base.waterSun.g * flash * 0.5;
+    wu.sunColor.value.b += base.waterSun.b * flash * 0.5;
 
-    // environment map: only when the look moved a lot, at most once a minute (first frame exempt)
+    // environment map: when the weather look or the sun moved enough, at most once a minute (the
+    // first frame and a jump of the sky time are exempt)
     const look = 0.5 * (cloud + dim);
-    if (Math.abs(look - bakeLook) > REBAKE_LOOK && (bakes === 1 || performance.now() - bakeAt > REBAKE_MS)) {
+    const sunMoved = bakeEl === null ? Infinity : Math.abs(D.sun.el - bakeEl);
+    const lowSun = Math.min(Math.abs(D.sun.el), Math.abs(bakeEl ?? 0)) < 8 * DEG;
+    const sunDue = sunMoved > (lowSun ? REBAKE_SUN_LOW : REBAKE_SUN);
+    if ((Math.abs(look - bakeLook) > REBAKE_LOOK || sunDue) && (bakes === 1 || sunMoved > 10 * DEG || performance.now() - bakeAt > REBAKE_MS)) {
       bakeLook = look;
       bake();
     }

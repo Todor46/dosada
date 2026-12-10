@@ -208,6 +208,27 @@ export function makeBoatMesh(kind, L, B) {
   return { group: g, top, lights };
 }
 
+// Navigation lights in boat space (forward = -z): red port (-x) and green starboard (+x) sidelights,
+// a white masthead light and a white stern light. Each spot is [x, y, z, colour, bearing, halfArc]:
+// colour 0 red, 1 green, 2 white; the light shows within halfArc of `bearing` (radians clockwise
+// from the bow), the arcs from the collision regulations. Drawn as points by boats.js (one draw call).
+export const NAV_COLORS = [
+  [1.0, 0.16, 0.12],
+  [0.15, 1.0, 0.35],
+  [1.0, 0.95, 0.85],
+];
+export function navLightSpots(kind, L, B, top) {
+  if (kind === 'police') return []; // has its own blue/red flashers
+  const side = Math.max(0.8, Math.min(top * 0.45, 12));
+  const side56 = (56.25 * Math.PI) / 180;
+  return [
+    [-B / 2 - 0.15, side, -L * 0.12, 0, -side56, side56],
+    [B / 2 + 0.15, side, -L * 0.12, 1, side56, side56],
+    [0, top + 0.4, -L * 0.08, 2, 0, (112.5 * Math.PI) / 180],
+    [0, Math.max(0.8, top * 0.3), L * 0.49, 2, Math.PI, (67.5 * Math.PI) / 180],
+  ];
+}
+
 export function charBoat(group) {
   group.traverse((o) => {
     if (o.isMesh && Math.random() < 0.85) o.material = MAT.char;

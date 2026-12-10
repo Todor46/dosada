@@ -15,6 +15,8 @@ export function buildWorld(ways) {
   if (api.source === 'fallback') console.warn('coastline mask looks wrong or missing, using fallback');
   api.terrain = buildTerrainMesh(api);
   api.houses = buildHouses(api, api.landDist, api.water);
+  // 0 by day .. 1 at night: lit windows in the villages
+  api.setNight = (v) => (api.houses.userData.night.value = v);
   api.mapCanvas = buildMapCanvas(api, api.landDist);
   return api;
 }
@@ -98,7 +100,8 @@ function buildHouses(world, landDist, water) {
   const MAX = 3200;
   const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
   const roofG = new THREE.ConeGeometry(0.75, 0.45, 4).rotateY(Math.PI / 4).translate(0, 0.225, 0);
-  const walls = new THREE.InstancedMesh(box, new THREE.MeshStandardMaterial({ roughness: 0.9 }), MAX);
+  const night = { value: 0 };
+  const walls = new THREE.InstancedMesh(box, windowMaterial(night), MAX);
   const roofs = new THREE.InstancedMesh(roofG, new THREE.MeshStandardMaterial({ color: 0xb4532e, roughness: 0.8 }), MAX);
   const m = new THREE.Matrix4(),
     q = new THREE.Quaternion(),
@@ -139,7 +142,66 @@ function buildHouses(world, landDist, water) {
   walls.count = roofs.count = count;
   const g = new THREE.Group();
   g.add(walls, roofs);
+  g.userData.night = night;
   return g;
+}
+
+// Wall material with warm windows that light up at night: an emissive grid on the side faces, in
+// metres (the instance scale), with a per-window hash picking which rooms are lit. Far away, where a
+// window is smaller than a pixel, it fades to the average glow instead of shimmering.
+function windowMaterial(night) {
+  const m = new THREE.MeshStandardMaterial({ roughness: 0.9 });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uWinNight = night;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWinP;\nvarying vec3 vWinN;\nvarying vec3 vWinS;\nvarying float vWinId;')
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vWinP = position;
+        vWinN = normal;
+        vWinS = vec3( 1.0 );
+        vWinId = 0.0;
+        #ifdef USE_INSTANCING
+          vWinS = vec3( length( instanceMatrix[ 0 ].xyz ), length( instanceMatrix[ 1 ].xyz ), length( instanceMatrix[ 2 ].xyz ) );
+          vWinId = float( gl_InstanceID );
+        #endif`
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uWinNight;
+        varying vec3 vWinP;
+        varying vec3 vWinN;
+        varying vec3 vWinS;
+        varying float vWinId;
+        float winHash( vec3 p ) {
+          p = fract( p * 0.1031 );
+          p += dot( p, p.zyx + 31.32 );
+          return fract( ( p.x + p.y ) * p.z );
+        }`
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        if ( uWinNight > 0.0 && abs( vWinN.y ) < 0.5 ) {
+          vec3 pm = vWinP * vWinS;
+          bool xFace = abs( vWinN.x ) > 0.5;
+          // the bottom 2 m are buried in the slope; windows from 1 m above ground to under the eaves
+          vec2 cell = vec2( ( xFace ? pm.z : pm.x ) / 2.6, ( pm.y - 3.0 ) / 2.8 );
+          vec2 f = fract( cell );
+          float win = step( 0.3, f.x ) * step( f.x, 0.7 ) * step( 0.25, f.y ) * step( f.y, 0.7 );
+          win *= step( 0.0, cell.y ) * step( pm.y, vWinS.y - 0.6 );
+          float face = xFace ? sign( vWinN.x ) : 2.0 * sign( vWinN.z );
+          float lit = step( 0.6, winHash( vec3( floor( cell ), vWinId * 7.0 + face ) ) );
+          float px = max( fwidth( cell.x ), fwidth( cell.y ) );
+          float glow = mix( win * lit, 0.07, smoothstep( 0.25, 0.7, px ) );
+          totalEmissiveRadiance += vec3( 1.0, 0.6, 0.28 ) * 2.2 * glow * uWinNight;
+        }`
+      );
+  };
+  return m;
 }
 
 function buildMapCanvas(world, landDist) {

@@ -5,7 +5,7 @@
 // - WS  /game          : shared bay. Clients send inputs; the server ticks at 20 Hz. Also relays live
 //                        weather frames (OPERA radar + Open-Meteo + METAR, see weather.js) and answers
 //                        clock-sync pings so every client renders the same weather at the same moment.
-// - GET /api/status    : AIS state, plus { weather: { state, source, seq, t } }
+// - GET /api/status    : AIS state, plus { weather: { state, source, seq, t } } and the TIME_OF_DAY setting
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +15,7 @@ import { startAisTrail } from './aistrail.js';
 import { startOpenWaters } from './openwaters.js';
 import { startWeather, summarize } from './weather.js';
 import { createGame } from './src/sim/game.js';
+import { parseTimeOfDay } from './src/sim/sun.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 loadDotEnv(path.join(__dirname, '.env'));
@@ -28,6 +29,10 @@ const PROD = process.argv.includes('--prod') || process.env.NODE_ENV === 'produc
 // Boka Kotorska + the approach from the open sea
 const BBOX = { south: 42.36, north: 42.54, west: 18.48, east: 18.8 };
 const KEEP_MS = 3 * 3600 * 1000; // forget vessels not heard from in 3h
+// Sky time for everyone: real (default), a fixed HH:MM Boka time (today, frozen) or +/-hours offset
+const TIME_OF_DAY = parseTimeOfDay(process.env.TIME_OF_DAY, Date.now());
+if (TIME_OF_DAY.error) console.warn('[time]', TIME_OF_DAY.error);
+const { error: _timeError, ...timeSetting } = TIME_OF_DAY;
 const CACHE = path.join(__dirname, 'cache');
 fs.mkdirSync(CACHE, { recursive: true });
 
@@ -235,7 +240,7 @@ function statusMsg() {
   if (ais.state === 'nokey') msg = PROVIDER === 'none' ? 'Live AIS is off (AIS_PROVIDER=none), so all traffic is simulated' : 'No AISSTREAM_API_KEY in .env, so all traffic is simulated';
   else if (ais.state === 'connecting') msg = ais.msg || `Connecting to ${SOURCE_NAME}…` + (ais.error ? ` (${ais.error})` : '');
   else msg = `LIVE AIS: ${fresh} vessel${fresh === 1 ? '' : 's'} in Boka`;
-  return { type: 'status', state: ais.state, msg, vessels: fresh, messages: ais.count, error: ais.error, source: SOURCE_NAME, attribution: ais.attribution, weather: weatherStatus() };
+  return { type: 'status', state: ais.state, msg, vessels: fresh, messages: ais.count, error: ais.error, source: SOURCE_NAME, attribution: ais.attribution, weather: weatherStatus(), time: timeSetting };
 }
 
 function vesselsMsg() {
@@ -339,7 +344,7 @@ if (!PROD) {
 const wss = new WebSocketServer({ noServer: true });
 const gameWss = new WebSocketServer({ noServer: true });
 // The bay opens in the lobby; players pick the mode there. GAME_MODE only sets which one is picked first.
-const game = createGame(vesselList, (process.env.GAME_MODE || '').trim().toLowerCase() || undefined, () => weatherFrame);
+const game = createGame(vesselList, (process.env.GAME_MODE || '').trim().toLowerCase() || undefined, () => weatherFrame, timeSetting);
 server.on('upgrade', (req, socket, head) => {
   const pathName = (req.url || '').split('?')[0];
   if (pathName === '/ais') {
@@ -373,7 +378,8 @@ connectAis();
 connectWeather();
 server.listen(PORT, () => {
   console.log(`\n  DOSADA running at  http://localhost:${PORT}\n`);
-  console.log(`  Live vessels: ${PROVIDER === 'none' ? 'off (simulated only)' : SOURCE_NAME}\n`);
+  console.log(`  Live vessels: ${PROVIDER === 'none' ? 'off (simulated only)' : SOURCE_NAME}`);
+  console.log(`  Time of day:  ${timeSetting.mode === 'fixed' ? `fixed at ${timeSetting.hhmm} Boka time` : timeSetting.mode === 'offset' ? `real ${timeSetting.offsetMs >= 0 ? '+' : ''}${timeSetting.offsetMs / 3600000} h` : 'real'}\n`);
 });
 
 // ---------------------------------------------------------------- helpers

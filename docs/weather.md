@@ -2,7 +2,7 @@
 
 The server polls the weather, packs it into small frames, and relays them to every player over `/game`. The browser turns a frame into sky, light, fog, sea, rain, lightning and the minimap radar. The gameplay wind comes from the same frame on the server and in the browser.
 
-Files: `weather.js` (server poller), `src/sim/weather.js` (frame format and shared maths, runs in Node and the browser), `src/weatherfx.js` (rendering), `src/rain.js` (falling rain), `test/weather.test.js`.
+Files: `weather.js` (server poller), `src/sim/weather.js` (frame format and shared maths, runs in Node and the browser), `src/weatherfx.js` (rendering), `src/rain.js` (falling rain), `test/weather.test.js`. The weather multiplies a day/night baseline: see `docs/daynight.md`.
 
 ## Frame
 

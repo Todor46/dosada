@@ -7,7 +7,7 @@ A dumb three.js game. You jet-surf through Boka Kotorska with a short-range bazo
 ```bash
 npm install
 npm start            # → http://localhost:5173
-npm test             # weather unit tests (node --test)
+npm test             # weather and sun unit tests (node --test)
 ```
 
 On the first start, the server downloads the real Boka coastline from OpenStreetMap (Overpass API) and caches it in `cache/coastline.json`.
@@ -51,6 +51,17 @@ Add `?weather=storm` (or `clear`, `rain`, `fog`, `bura`) to the game URL to prev
 
 The weather is for fun: it is not for navigation and it is not a forecast.
 
+## Day and night
+
+The sun and the moon are where they really are over Boka right now, so the bay has real sunrises and sunsets, blue hours, stars and the moon in its actual phase. Every player sees the same sky: it comes from the server's clock, with no extra messages. The weather pill shows the time in Boka (e.g. "16:42 · Partly cloudy · calm"), and the start screen names the next sunrise or sunset.
+
+Nights are moonlit and kept readable on purpose: boats, the shoreline, the hills and other surfers stay visible at midnight, even at new moon under a full overcast. Village windows light up, boats carry red, green and white navigation lights, and the Kotor beacon burns brighter.
+
+- `TIME_OF_DAY` in `.env`: `real` (default), a fixed `HH:MM` in Boka time (today, frozen there, e.g. `22:00` for a night game), or an offset in hours like `+6` or `-3.5`. It applies to all players.
+- `?time=22:00` on the game URL previews a Boka time (today) in your own browser only, like `?weather=`. Both can be combined: `?time=02:00&weather=storm`.
+
+How the light is put together is in `docs/daynight.md`.
+
 ## Controls
 
 | Key | Action |
@@ -89,7 +100,9 @@ Every sinking raises your heat (★). At 2★ the harbour police come after you 
 - `src/boats.js`: live and simulated traffic, police AI, sinking
 - `weather.js`: weather poller on the server (OPERA radar, Open-Meteo, METAR) that builds the frames
 - `src/sim/weather.js`: frame format and the shared weather maths (rain, wind, lightning, presets), used by server and browser
-- `src/weatherfx.js`: sky, light, fog, sea, lightning and minimap radar from the frames
+- `src/weatherfx.js`: sky, light, fog, sea, lightning and minimap radar from the frames, on top of the day/night baseline
+- `src/sim/sun.js`: sun and moon positions, moon phase, sunrise/sunset, Boka local time and `TIME_OF_DAY` parsing, used by server and browser
+- `src/daynight.js`: the clear-weather light, sky and sea for the sun and moon at sky time
 - `src/rain.js`: the falling rain around the camera
 - `src/player.js`, `src/models.js`, `src/fx.js`, `src/audio.js`, `src/main.js`
 

@@ -98,9 +98,10 @@ export function createRain(scene) {
     },
     /**
      * intensity 0..1 (draw share and fall speed); windU/windV m/s (east/south) slant the drops;
-     * light 0..1 darkens the streaks under storm cloud; flash adds lightning.
+     * light 0..1 darkens the streaks under storm cloud; flash adds lightning; ambient 0..1 is the
+     * scene's ambient light relative to day (night dims the streaks so they don't glow).
      */
-    update(dt, camera, intensity, windU = 0, windV = 0, tSeconds = 0, light = 1, flash = 0) {
+    update(dt, camera, intensity, windU = 0, windV = 0, tSeconds = 0, light = 1, flash = 0, ambient = 1) {
       drawn = Math.round(N * Math.min(1, Math.max(0, intensity)));
       mesh.visible = drawn > 0;
       if (!drawn) return;
@@ -127,9 +128,9 @@ export function createRain(scene) {
         uniforms.uFogFar.value = f.far;
         f.color.getRGB(uniforms.uFogColor.value, THREE.SRGBColorSpace); // display space, like three's fog
       }
-      const l = 0.35 + 0.65 * light + flash * 1.5;
+      const l = (0.35 + 0.65 * light) * ambient + flash * 1.5;
       uniforms.uColor.value.setRGB(0.62 * l, 0.66 * l, 0.72 * l);
-      uniforms.uAlpha.value = 0.28 + 0.32 * intensity;
+      uniforms.uAlpha.value = (0.28 + 0.32 * intensity) * (0.5 + 0.5 * ambient);
     },
   };
 }
