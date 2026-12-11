@@ -763,10 +763,15 @@ function renderFeed() {
   $('feed').classList.toggle('live', live && feedStatus.vessels > 0);
   $('feedtxt').textContent = feedStatus.msg;
   const wxCredit = weather.frame?.attribution ? ` · Weather: ${weather.frame.attribution}` : '';
+<<<<<<< real-terrain
   // full Copernicus credit is in the README
   const demCredit = world?.demSource === 'synthetic' ? '' : ' · Terrain: Copernicus DEM © DLR e.V., © Airbus DS, provided under COPERNICUS by the EU and ESA';
   if (feedStatus.source && feedStatus.source !== 'none') $('attrib').textContent = `Coastline © OpenStreetMap contributors${demCredit} · Vessel data: ${feedStatus.attribution || feedStatus.source} (not for navigation)${wxCredit}`;
   else $('attrib').textContent = `Coastline © OpenStreetMap contributors${demCredit} · Vessel data: AIS Trail${wxCredit}`;
+=======
+  if (feedStatus.source && feedStatus.source !== 'none') $('attrib').textContent = `Coastline © OpenStreetMap contributors · Vessel data: ${feedStatus.attribution || feedStatus.source} (not for navigation)${wxCredit}`;
+  else $('attrib').textContent = `Coastline © OpenStreetMap contributors · Vessel data: AIS Trail${wxCredit}`;
+>>>>>>> main
   const sf = $('startfeed');
   if (sf)
     sf.innerHTML =
