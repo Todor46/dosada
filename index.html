@@ -36,7 +36,13 @@
       .lbl { font-size: 12px; letter-spacing: 2px; opacity: .8; font-weight: 700; }
       #speedo { font-size: 46px; font-weight: 900; line-height: 1; margin-bottom: 10px; font-variant-numeric: tabular-nums; transition: color .2s; }
       #speedo small { font-size: 15px; font-weight: 700; margin-left: 6px; opacity: .75; }
+      #altread { font-size: 18px; font-weight: 800; letter-spacing: 1px; margin: -6px 0 10px; color: #bae6fd; }
+      #altread small { font-size: 12px; font-weight: 700; margin-left: 4px; opacity: .75; }
       #speedo.fast { color: #67e8f9; text-shadow: 0 0 18px rgba(34,211,238,.8); }
+      #speedo.warn { color: #fbbf24; text-shadow: 0 0 16px rgba(251,191,36,.75); }
+      #speedo.stall { color: #f87171; text-shadow: 0 0 18px rgba(248,113,113,.85); }
+      #stallread { font-size: 13px; font-weight: 900; letter-spacing: 2px; margin: -4px 0 10px; color: #fbbf24; }
+      #stallread.stall { color: #f87171; animation: pulse 0.7s infinite; }
       #mousehint { bottom: 22px; left: 50%; transform: translateX(-50%); background: rgba(8,14,22,.6); padding: 8px 16px; border-radius: 999px; font-size: 14px; }
       #ammo { display: flex; gap: 6px; margin-top: 4px; align-items: center; }
       #ammo i { width: 12px; height: 28px; border-radius: 6px 6px 2px 2px; background: #fbbf24; box-shadow: 0 0 6px rgba(251,191,36,.6); }
@@ -68,6 +74,7 @@
       #netted { top: 62%; left: 50%; transform: translateX(-50%); font-size: 22px; font-weight: 900; letter-spacing: 3px; color: #e8dcb5; background: rgba(8,14,22,.55); padding: 6px 18px; border-radius: 999px; }
       @keyframes fadein { from { transform: translateY(-8px); opacity: 0; } }
       #cross { top: 50%; left: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; border: 2px solid rgba(255,255,255,.45); border-radius: 50%; display: none; }
+      #cross.air { transform: translateY(-30px); }
       #hurt { inset: 0; box-shadow: inset 0 0 160px rgba(220, 30, 30, 0.85); opacity: 0; transition: opacity .15s; }
       .overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: radial-gradient(ellipse at center, rgba(5,12,20,.55), rgba(5,12,20,.88)); z-index: 10; }
       .card { max-width: 620px; padding: 34px 40px; text-align: center; }
@@ -90,7 +97,8 @@
       #lobbyplayers { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-bottom: 18px; }
       #lobbyplayers span { background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.2); border-radius: 999px; padding: 4px 12px; font-size: 15px; font-weight: 700; }
       #lobbyplayers span.me { border-color: #67e8f9; color: #67e8f9; }
-      #modes { display: grid; gap: 8px; margin: 0 auto 18px; max-width: 460px; }
+      #modes, #crafts, #joincrafts { display: grid; gap: 8px; margin: 0 auto 18px; max-width: 460px; }
+      #crafts, #joincrafts { grid-template-columns: 1fr 1fr; }
       .modebtn { pointer-events: auto; cursor: pointer; text-align: left; font: inherit; color: #fff; background: rgba(8,14,22,.45); border: 1px solid rgba(255,255,255,.25); border-radius: 12px; padding: 10px 14px; }
       .modebtn b { display: block; font-size: 17px; }
       .modebtn small { font-size: 13px; opacity: .75; }
@@ -162,6 +170,8 @@
     </div>
     <div class="hud" id="bl">
       <div id="speedo"><span id="kmh">0</span><small>km/h</small></div>
+      <div id="altread" class="hidden">ALT <span id="altm">0</span><small> m</small></div>
+      <div id="stallread" class="hidden">STALL WARNING</div>
       <div class="lbl">HEALTH</div>
       <div class="bar" id="hp"><div style="width: 100%"></div></div>
       <div class="lbl">ROCKETS</div>
@@ -190,7 +200,7 @@
       <div class="card">
         <h1>DOSADA</h1>
         <div class="sub">Boka Bay traffic is boring. Jet-surf in with a short-range bazooka and fix that.</div>
-        <div class="keys">
+        <div class="keys" id="paddlekeys">
           <span><kbd>W</kbd> <kbd>S</kbd></span><span>throttle / brake</span>
           <span><kbd>A</kbd> <kbd>D</kbd></span><span>carve</span>
           <span><kbd>Shift</kbd></span><span>Tap: toggle BOOST · hold: boost while held (up to ~400 km/h)</span>
@@ -205,6 +215,19 @@
           <span><kbd>M</kbd></span><span>map of the whole bay</span>
           <span><kbd>H</kbd></span><span>rules of the game mode</span>
           <span><kbd>N</kbd></span><span>mute</span>
+        </div>
+        <div class="keys hidden" id="planekeys">
+          <span><kbd>W</kbd></span><span>throttle</span>
+          <span><kbd>S</kbd></span><span>slow down</span>
+          <span>Stall</span><span>under ~100 km/h the wings quit and the nose drops. A warning starts near 130, sooner in a steep bank. Nose down and add power.</span>
+          <span><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd></span><span>roll around the nose</span>
+          <span><kbd>Q</kbd> <kbd>E</kbd></span><span>rudder, yaws the nose</span>
+          <span><kbd>↓</kbd> <kbd>↑</kbd></span><span>pitch off the belly, hold to loop</span>
+          <span>Mouse</span><span>look around &amp; aim · <kbd>C</kbd> recenter · <kbd>Esc</kbd> release</span>
+          <span><kbd>Space</kbd> / <kbd>Click</kbd></span><span>rockets, same as the paddle</span>
+          <span><kbd>F</kbd></span><span>fishing net</span>
+          <span>Ground</span><span>land destroys the Galeb. Water ditches it: 3 s later you're on a board beside the wreck</span>
+          <span>Board</span><span>aim up to shoot jets (rockets reach 700 m). One jet hit destroys you. <kbd>E</kbd> or ram a boat to hide in it</span>
         </div>
         <div id="namestep">
           <input id="pname" class="pname" maxlength="16" placeholder="Your name" autocomplete="nickname" />
@@ -255,7 +278,7 @@
 
     <div class="overlay hidden" id="over">
       <div class="card">
-        <h1 style="font-size: 60px">WASHED UP</h1>
+        <h1 id="overtitle" style="font-size: 60px">WASHED UP</h1>
         <div class="sub" id="overtxt"></div>
         <button class="go" id="againbtn">AGAIN (R)</button>
       </div>

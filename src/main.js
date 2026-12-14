@@ -11,9 +11,9 @@ import * as audio from './audio.js';
 import { connectAis } from './ais.js';
 import { createNet } from './net.js';
 import { RemoteSurfers, RocketViews, NetViews, setSurferLabel } from './views.js';
-import { makeNetWrap } from './models.js';
+import { makeNetWrap, makeJet, paintJet } from './models.js';
 import { FLAVOUR, typeLabel } from './sim/boatdata.js';
-import { STEP, stepPlayer, spawnPose, NET_COOLDOWN, SMUGGLER } from './sim/step.js';
+import { STEP, stepPlayer, spawnPose, NET_COOLDOWN, SMUGGLER, PLANE, isPlane, noseDir, planeBasis, planeAero } from './sim/step.js';
 import { describe } from './sim/weather.js';
 import { createWeather } from './weatherfx.js';
 import { createRain } from './rain.js';
@@ -110,8 +110,8 @@ addEventListener('resize', () => {
 
 // ------------------------------------------------------------------ state
 let world, boats, player, remotes, rocketViews, netViews, playerWrap;
-const state = { mode: 'loading', score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, goals: 0, netCool: 0, best: Number(localStorage.getItem('dosada-best') || 0) };
-const input = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false };
+const state = { mode: 'loading', score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, goals: 0, netCool: 0, crashed: false, best: Number(localStorage.getItem('dosada-best') || 0) };
+const input = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false, rudderL: false, rudderR: false, pitchUp: false, pitchDown: false };
 // The server's game mode and its current goal, from the latest snapshot.
 let gameMode = null;
 let lastSpawnN = null; // the server bumps spawnN when it respawns us (Smuggler Run does it on its own)
@@ -241,8 +241,10 @@ async function coastlineFromBrowser() {
 
 function respawnPlayer() {
   const s = spawnPose(world, 0);
+  player.setCraft(gameMode?.id === 'dogfight' ? 'plane' : 'paddle');
   player.reset(s.x, s.z, s.h);
-  camPos.set(s.x, 8, s.z + 20);
+  const py = isPlane(player) ? player.alt : 8;
+  camPos.set(s.x, py, s.z + 20);
   look.yaw = 0;
   look.pitch = 0.15;
 }
@@ -276,6 +278,16 @@ function start() {
 
 const modeName = (id) => lobby?.modes?.find((m) => m.id === id)?.name || id;
 
+function airSelected() {
+  const id = lobby?.phase === 'playing' ? lobby.running : lobby?.mode;
+  return id === 'dogfight';
+}
+function renderCraft() {
+  const air = airSelected();
+  $('paddlekeys').classList.toggle('hidden', air);
+  $('planekeys').classList.toggle('hidden', !air);
+}
+
 // On the water: either we pressed join mid-game, or someone started the game from the lobby.
 function enterPlay() {
   $('start').classList.add('hidden');
@@ -289,7 +301,8 @@ function enterPlay() {
   lockMouse();
   $('mousehint').classList.toggle('hidden', mouseLocked());
   const id = lobby?.running || gameMode?.id;
-  if (id === 'smuggler') msg('📦 SMUGGLER RUN: one player smuggles into Kotor, everyone else is police.', 'big', 6000);
+  if (id === 'dogfight') msg('✈ DOG FIGHT: Galeb G-4, red versus blue. Land explodes. Water ditches you onto a board after 3 s. No friendly fire.', 'big', 7000);
+  else if (id === 'smuggler') msg('📦 SMUGGLER RUN: one player smuggles into Kotor, everyone else is police.', 'big', 6000);
   else if (id === 'bounty') msg('🎯 BOUNTY: sink the target boat before anyone else. <kbd>F</kbd> throws a net at rivals.', 'big', 6000);
   else msg('Disrupt the traffic. The bazooka only reaches ~150 m, so get close.', 'big', 5000);
 }
@@ -300,7 +313,7 @@ function backToLobby() {
   state.mode = 'menu';
   menuOpen = false;
   joinedLobby = true;
-  Object.assign(state, { score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, goals: 0, netCool: 0 });
+  Object.assign(state, { score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, goals: 0, netCool: 0, crashed: false, downed: false });
   history.length = 0;
   deadNoted = false;
   player.alive = true;
@@ -335,12 +348,13 @@ function renderStart() {
   const inLobby = lobby?.phase === 'lobby' && joinedLobby && lobby.players.some((p) => p.id === net.id);
   $('namestep').classList.toggle('hidden', inLobby);
   $('lobby').classList.toggle('hidden', !inLobby);
+  renderCraft();
   if (!lobby) return;
   if (!inLobby) {
     const n = lobby.players.length;
     if (lobby.phase === 'playing') {
       $('gobtn').textContent = 'JOIN GAME';
-      $('namehint').textContent = `${modeName(lobby.running)} is on with ${n} player${n === 1 ? '' : 's'}. You'll paddle straight in.`;
+      $('namehint').textContent = `${modeName(lobby.running)} is on with ${n} player${n === 1 ? '' : 's'}. You'll head straight in.`;
     } else {
       $('gobtn').textContent = 'JOIN LOBBY';
       $('namehint').textContent = n ? `${n} in the lobby: ${lobby.players.map((p) => p.name).join(', ')}` : 'Shown above your board, with your health.';
@@ -424,7 +438,7 @@ function restart() {
   overGen++;
   net.send({ type: 'respawn', seq });
   history.length = 0;
-  Object.assign(state, { score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0 });
+  Object.assign(state, { score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, crashed: false, downed: false });
   player.alive = true;
   player.health = 100;
   player.ammo = MAG;
@@ -437,6 +451,8 @@ $('againbtn').onclick = restart;
 
 // ------------------------------------------------------------------ input
 const KEYMAP = { KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right', ShiftLeft: 'boost', ShiftRight: 'boost', Space: 'fire', KeyF: 'net', KeyE: 'act' };
+const PLANE_KEY = { KeyQ: 'rudderL', KeyE: 'rudderR', ArrowUp: 'pitchDown', ArrowDown: 'pitchUp' };
+const flying = () => isPlane(player);
 const typing = () => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
 addEventListener('keydown', (e) => {
   // Text fields handle their own keys; WASD in the chat or name box mustn't steer.
@@ -461,6 +477,11 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (menuOpen || rulesOpen()) return;
+  if (flying() && PLANE_KEY[e.code]) {
+    input[PLANE_KEY[e.code]] = true;
+    e.preventDefault();
+    return;
+  }
   if (KEYMAP[e.code]) {
     // Boost: a quick tap of Shift toggles it; holding Shift boosts only while held.
     if (KEYMAP[e.code] === 'boost') {
@@ -479,6 +500,11 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyC') look.yaw = 0;
 });
 addEventListener('keyup', (e) => {
+  if (PLANE_KEY[e.code]) {
+    input[PLANE_KEY[e.code]] = false;
+    // Up/down arrows pitch the jet. They must not also release the throttle.
+    if (flying() && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) return;
+  }
   if (KEYMAP[e.code] === 'boost') {
     if (boostTap) input.boost = performance.now() - boostTap.at < BOOST_TAP_MS ? !boostTap.was : false;
     boostTap = null;
@@ -564,19 +590,27 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 addEventListener('mousemove', (e) => {
   if (state.mode !== 'play' || !(mouseLocked() || look.drag)) return;
   look.yaw = angleDiff(look.yaw + e.movementX * 0.0026, 0);
-  look.pitch = clamp(look.pitch + e.movementY * 0.002, -0.22, 0.95);
+  const aa = gameMode?.id === 'dogfight' && !isPlane(player);
+  look.pitch = clamp(look.pitch + e.movementY * 0.002, aa ? -1.15 : -0.22, aa ? 0.45 : 0.95);
   look.idle = 0;
 });
 function updateLook(dt) {
   look.idle += dt;
+  const aa = gameMode?.id === 'dogfight' && !isPlane(player);
   if (look.idle > 1.4 && Math.abs(player.speed) > 6) {
     const k = 1 - Math.exp(-dt * (1.5 + Math.abs(player.speed) / 40));
     look.yaw -= look.yaw * k;
-    look.pitch += (0.15 - look.pitch) * k;
+    if (!aa) look.pitch += (0.15 - look.pitch) * k;
   }
   player.aimYaw = look.yaw;
+  if (isPlane(player)) {
+    const h = renderer.domElement.clientHeight || innerHeight || 800;
+    const fov = (camera.fov * Math.PI) / 180;
+    player.aimPitch = Math.atan((30 / (h / 2)) * Math.tan(fov / 2));
+  } else if (aa) player.aimPitch = clamp(-look.pitch, -0.4, 1.15);
+  else player.aimPitch = 0;
 }
-const aimDir = () => ({ x: Math.sin(player.h + look.yaw), z: -Math.cos(player.h + look.yaw) });
+const aimDir = () => noseDir(player);
 addEventListener('blur', () => {
   if (!BOT) Object.keys(input).forEach((k) => (input[k] = false));
 });
@@ -597,6 +631,8 @@ function reconcile(snap) {
   state.netCool = me.netCool || 0;
   player.role = me.role || '';
   player.disguise = me.disguise || null;
+  if ((me.team || '') !== player.team) player.setTeam(me.team || '');
+  if ((me.craft || 'paddle') !== player.craft) player.setCraft(me.craft || 'paddle');
   if (me.spawnN != null && me.spawnN !== lastSpawnN) {
     // Placed again by the server: drop predictions made from the old spot.
     if (lastSpawnN !== null) {
@@ -622,9 +658,19 @@ function reconcile(snap) {
   // Only the server knows when a net lands, so always take its slow timer (and the refuels).
   player.netT = sim.netT;
   player.fuel = sim.fuel;
-  const err = Math.hypot(sim.x - player.x, sim.z - player.z);
+  player.ditchT = sim.ditchT || 0;
+  player.ditchHold = sim.ditchHold || 0;
+  player.ditchX = sim.ditchX || 0;
+  player.ditchZ = sim.ditchZ || 0;
+  player.ditchH = sim.ditchH || 0;
+  player.plunge = sim.plunge || 0;
+  const err = Math.hypot(sim.x - player.x, sim.z - player.z, (sim.alt || 0) - (player.alt || 0));
   const herr = Math.abs(angleDiff(sim.h, player.h));
-  if (err > 1 || herr > 0.35) copyMotion(player, sim);
+  const perr = isPlane(player) ? 0 : Math.abs((sim.pitch || 0) - (player.pitch || 0)) + Math.abs((sim.roll || 0) - (player.roll || 0));
+  const qa = planeBasis(sim).nose;
+  const qb = planeBasis(player).nose;
+  const qerr = isPlane(player) ? 1 - (qa.x * qb.x + qa.y * qb.y + qa.z * qb.z) : 0;
+  if (err > 1 || herr > 0.35 || perr > 0.25 || qerr > 0.02) copyMotion(player, sim);
 }
 function copyMotion(p, s) {
   p.x = s.x;
@@ -636,6 +682,24 @@ function copyMotion(p, s) {
   p.kz = s.kz || 0;
   p.netT = s.netT || 0;
   p.fuel = s.fuel ?? 1;
+  p.alt = s.alt || 0;
+  p.pitch = s.pitch || 0;
+  p.roll = s.roll || 0;
+  p.qx = s.qx || 0;
+  p.qy = s.qy || 0;
+  p.qz = s.qz || 0;
+  p.qw = s.qw == null ? 1 : s.qw;
+  p.rollV = s.rollV || 0;
+  p.yawV = s.yawV || 0;
+  p.turnV = s.turnV || 0;
+  p.pitchV = s.pitchV || 0;
+  p.fallV = s.fallV || 0;
+  p.ditchT = s.ditchT || 0;
+  p.ditchHold = s.ditchHold || 0;
+  p.ditchX = s.ditchX || 0;
+  p.ditchZ = s.ditchZ || 0;
+  p.ditchH = s.ditchH || 0;
+  p.plunge = s.plunge || 0;
 }
 function motionFrom(me) {
   return {
@@ -659,7 +723,52 @@ function motionFrom(me) {
     role: me.role || '',
     fuel: me.fuel ?? 1,
     disguise: me.disguise || null,
+    craft: me.craft || 'paddle',
+    alt: me.alt || 0,
+    pitch: me.pitch || 0,
+    roll: me.roll || 0,
+    qx: me.qx || 0,
+    qy: me.qy || 0,
+    qz: me.qz || 0,
+    qw: me.qw == null ? 1 : me.qw,
+    rollV: me.rollV || 0,
+    yawV: me.yawV || 0,
+    turnV: me.turnV || 0,
+    pitchV: me.pitchV || 0,
+    fallV: me.fallV || 0,
+    ditchT: me.ditchT || 0,
+    ditchHold: me.ditchHold || 0,
+    ditchX: me.ditchX || 0,
+    ditchZ: me.ditchZ || 0,
+    ditchH: me.ditchH || 0,
+    plunge: me.plunge || 0,
+    playing: true,
   };
+}
+
+const wreckViews = new Map();
+function updateWrecks() {
+  const list = gameMode?.id === 'dogfight' ? gameMode.wrecks || [] : [];
+  const seen = new Set();
+  for (const w of list) {
+    if (!w?.id) continue;
+    seen.add(w.id);
+    let v = wreckViews.get(w.id);
+    if (!v) {
+      v = makeJet();
+      if (v.flame) v.flame.visible = false;
+      paintJet(v.group, w.team);
+      scene.add(v.group);
+      wreckViews.set(w.id, v);
+    }
+    v.group.position.set(w.x, w.y ?? PLANE.ditchAlt, w.z);
+    v.group.quaternion.set(w.qx || 0, w.qy || 0, w.qz || 0, w.qw == null ? 1 : w.qw);
+  }
+  for (const [id, v] of wreckViews) {
+    if (seen.has(id)) continue;
+    scene.remove(v.group);
+    wreckViews.delete(id);
+  }
 }
 
 const tmpV = new THREE.Vector3();
@@ -790,8 +899,38 @@ function onSmugglerEvent(ev) {
   }
 }
 
+function onDogfightHit(ev) {
+  const d = Math.hypot(camera.position.x - ev.x, camera.position.z - ev.z);
+  const mine = ev.by === net.id;
+  const atMe = ev.target === net.id;
+  if (ev.dead) {
+    fx.explosion(ev.x, ev.y || 4, ev.z, ev.craft === 'plane' ? 1.3 : 0.7, d);
+    audio.boom(0.8, d);
+  }
+  if (atMe) {
+    if (ev.plunge) msg('💥 Galeb hit. Nose down — ditch in the water, then you\'re on the board.', 'big', 3500);
+    else if (ev.dead) msg(ev.craft === 'plane' ? '💥 Shot down. Back with your flight.' : '💥 A jet got you. Back with your flight.', 'big', 3000);
+    else msg(`💥 Hit! HP ${ev.hp}`, 'warn', 2000);
+    fx.shake += 0.7;
+  } else if (mine) msg(ev.plunge || ev.dead ? `✈ Shot down ${esc(ev.targetName)}` : `✈ Hit ${esc(ev.targetName)} · HP ${ev.hp}`, 'big', 2000);
+}
+
 function onGameEvent(ev) {
   if (!fx) return;
+  if (ev.kind === 'phit' && gameMode?.id === 'dogfight') return onDogfightHit(ev);
+  if (ev.kind === 'dfkill') {
+    const line = `RED ${ev.red} — BLUE ${ev.blue}`;
+    if (ev.winner) msg(`${ev.winner === 'red' ? '🔴 RED' : '🔵 BLUE'} WINS · ${line}`, 'big goal', 9000);
+    else if (ev.by === net.id) msg(`Kill · ${line}`, 'big', 2200);
+    return;
+  }
+  if (ev.kind === 'teamspawn' && ev.by === net.id) {
+    const why = ev.why === 'land' ? 'Into the ground.' : ev.why === 'boat' ? 'You flew into a ship.' : 'Back in a Galeb.';
+    msg(`💥 ${why} Spawned with your flight.`, 'big', 3000);
+    fx.explosion(ev.x, 2, ev.z, 1.2, Math.hypot(camera.position.x - ev.x, camera.position.z - ev.z));
+    audio.boom(0.8, Math.hypot(camera.position.x - ev.x, camera.position.z - ev.z));
+    return;
+  }
   if (['round', 'steal', 'bail', 'refuel', 'nosteal', 'exposed', 'bust', 'civram', 'phit', 'selfdestruct', 'party', 'nodeal'].includes(ev.kind)) return onSmugglerEvent(ev);
   if (ev.kind === 'goal') return onGoalEvent(ev);
   if (ev.kind === 'netfire' || ev.kind === 'nethit' || ev.kind === 'netmiss') return onNetEvent(ev);
@@ -827,6 +966,32 @@ function onGameEvent(ev) {
     fx.shake += ev.police ? 0.6 : 0.35;
     audio.splash();
     if (ev.police) msg('🚔 Rammed by the harbour police!', 'warn', 1800);
+  } else if (ev.kind === 'ditch') {
+    fx.splash(ev.x, ev.z, ev.board ? 1.4 : 2.6);
+    audio.splash();
+    if (ev.by === net.id) {
+      if (ev.board) msg('🏄 On the board beside the Galeb. Aim up to hit enemy jets — rockets reach 700 m. <kbd>E</kbd> or ram a boat to hide.', 'big', 5500);
+      else msg('💦 Ditched. The Galeb settles. You climb out in 3 s.', 'big', 3000);
+    }
+  } else if (ev.kind === 'boarded' && ev.to === net.id) {
+    msg(`🥷 Hidden aboard ${esc(ev.name)}. <kbd>E</kbd> to hop back on the board.`, 'big', 3500);
+  } else if (ev.kind === 'bailboard' && ev.to === net.id) {
+    msg('Back on the board.', '', 2000);
+  } else if (ev.kind === 'noboard' && ev.to === net.id) {
+    msg('No boat close enough. Get alongside one.', 'warn', 1600);
+  } else if (ev.kind === 'eject') {
+    fx.explosion(ev.x, 2, ev.z, 1.1, camD(ev.x, ev.z));
+    audio.boom(0.7, camD(ev.x, ev.z));
+    if (ev.to === net.id) msg(`💥 ${esc(ev.name)} was sunk under you. Spawned with your flight.`, 'warn', 3500);
+  } else if (ev.kind === 'crash' && ev.by === net.id) {
+    state.crashed = true;
+    msg(ev.what === 'boat' ? '💥 You flew into a ship.' : '💥 You flew into the ground.', 'big', 2500);
+    fx.explosion(ev.x, ev.y || 2, ev.z, 1.6, camD(ev.x, ev.z));
+    audio.boom(1, camD(ev.x, ev.z));
+    fx.shake += 1;
+  } else if (ev.kind === 'crash') {
+    fx.explosion(ev.x, ev.y || 2, ev.z, 1.2, camD(ev.x, ev.z));
+    audio.boom(0.8, camD(ev.x, ev.z));
   } else if (ev.kind === 'shore' && ev.by === net.id) {
     msg('🪨 That was the shore.', 'warn', 1500);
     fx.shake += 0.5;
@@ -870,10 +1035,42 @@ function renderFeed() {
 
 const ammoEl = $('ammo');
 let hudT = 0;
+// Held across the horn so a speed wobble doesn't flash the warning on and off.
+let stallNote = 'fly';
+function stallAlert(air) {
+  const el = $('stallread');
+  const speedo = $('speedo');
+  if (!air || !player.alive) {
+    stallNote = 'fly';
+    el.classList.add('hidden');
+    speedo.classList.remove('warn', 'stall');
+    return;
+  }
+  const a = planeAero(player);
+  let state = a.state;
+  if (stallNote === 'warn' && state === 'fly' && a.speed < a.warn + 4) state = 'warn';
+  if (stallNote === 'stall' && state !== 'fly' && a.speed < a.vs + 3) state = 'stall';
+  el.classList.toggle('hidden', state === 'fly');
+  el.classList.toggle('stall', state === 'stall');
+  el.textContent = state === 'stall' ? 'STALL' : 'STALL WARNING';
+  speedo.classList.toggle('warn', state === 'warn');
+  speedo.classList.toggle('stall', state === 'stall');
+  if (state === 'stall') fx.shake = Math.max(fx.shake, 0.22);
+  else if (state === 'warn') fx.shake = Math.max(fx.shake, 0.07);
+  if (state === stallNote) return;
+  if (state === 'warn' && stallNote !== 'stall') msg('⚠ Stall warning. Nose down and add power.', 'warn', 2500);
+  else if (state === 'stall') msg('⚠ STALL. The nose is dropping.', 'warn', 2500);
+  stallNote = state;
+}
 function updateHud(dt, stats) {
   $('hp').firstChild.style.width = player.health + '%';
   $('kmh').textContent = Math.round(Math.abs(player.speed) * 3.6);
   $('speedo').classList.toggle('fast', player.speed > 60);
+  const air = isPlane(player);
+  $('cross').classList.toggle('air', air && state.mode === 'play');
+  $('altread').classList.toggle('hidden', !air);
+  if (air) $('altm').textContent = String(Math.max(0, Math.round(player.alt || 0)));
+  stallAlert(air);
   $('hurt').style.opacity = player.hurtT < 0.4 ? String(0.9 - player.hurtT * 2) : player.health < 30 ? '0.35' : '0';
   hudT -= dt;
   if (hudT > 0) return;
@@ -882,7 +1079,7 @@ function updateHud(dt, stats) {
   const mult = Math.min(4, 1 + (state.combo - 1) * 0.5);
   $('combo').textContent = state.comboT > 0 && state.combo > 1 ? `COMBO ×${mult.toFixed(1)}` : '';
   const pct = stats.total ? Math.round((stats.sunk / stats.total) * 100) : 0;
-  $('disrupt').textContent = `Traffic disrupted: ${pct}%  ·  ${state.kills} sunk`;
+  $('disrupt').textContent = gameMode?.id === 'dogfight' ? `Shot down: ${state.kills}` : `Traffic disrupted: ${pct}%  ·  ${state.kills} sunk`;
   $('disruptbar').firstChild.style.width = pct + '%';
   const stars = Math.ceil(state.heat - 0.01);
   $('heat').innerHTML = '<b>' + '★'.repeat(Math.max(0, stars)) + '</b>' + '★'.repeat(Math.max(0, 5 - stars));
@@ -905,6 +1102,12 @@ function updateHud(dt, stats) {
   updateActHint();
   if (isSmuggler()) {
     smugglerHud();
+    renderBoard();
+    renderFeed();
+    return;
+  }
+  if (gameMode?.id === 'dogfight') {
+    dogfightHud();
     renderBoard();
     renderFeed();
     return;
@@ -960,6 +1163,28 @@ function updateWxHud() {
 
 const fmtD = (d) => (d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m');
 const fmtTime = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+
+function dogfightHud() {
+  const mine = player.team === 'red' ? 'red' : 'blue';
+  let best = null;
+  let bd = Infinity;
+  for (const q of net.latest?.players || []) {
+    if (!q || q.id === net.id || !q.alive || q.team === mine) continue;
+    const d = Math.hypot(q.x - player.x, (q.alt || 0) - (player.alt || 0), q.z - player.z);
+    if (d < bd) {
+      bd = d;
+      best = q;
+    }
+  }
+  $('goal').classList.remove('hidden');
+  const red = gameMode.red || 0;
+  const blue = gameMode.blue || 0;
+  $('goallbl').textContent = gameMode.winner ? (gameMode.winner === 'red' ? '🔴 RED WINS' : '🔵 BLUE WINS') : mine === 'red' ? '🔴 RED' : '🔵 BLUE';
+  const where = isPlane(player) ? (player.plunge ? 'Going down' : 'Galeb G-4') : player.disguise ? 'Hidden in a boat' : 'On a board';
+  $('goaltxt').textContent = `${where} · RED ${red} — BLUE ${blue} · first to ${gameMode.goal || 10}`;
+  if (best) pointArrow(best.x, best.z, mine === 'red' ? '#60a5fa' : '#fb7185', `${best.craft === 'plane' ? 'GALEB' : 'BOARD'} · ${fmtD(bd)}`);
+  else $('tname').textContent = 'No enemies up';
+}
 
 function pointArrow(x, z, color, text) {
   const rel = angleDiff(bearingOf(player.x, player.z, x, z), player.h);
@@ -1028,10 +1253,35 @@ function nearestStealable() {
   }
   return best;
 }
+function nearestBoardBoat() {
+  let best = null;
+  let bd = Infinity;
+  for (const b of boats.boats.values()) {
+    if (!b.alive) continue;
+    const dx = player.x - b.x;
+    const dz = player.z - b.z;
+    if (Math.abs(dx) > 80 || Math.abs(dz) > 80) continue;
+    const fx = Math.sin(b.h);
+    const fz = -Math.cos(b.h);
+    const gap = Math.max(Math.abs(dx * fx + dz * fz) - b.len / 2, Math.abs(dx * -fz + dz * fx) - b.beam / 2, 0);
+    if (gap < SMUGGLER.stealRange && gap < bd) {
+      bd = gap;
+      best = b;
+    }
+  }
+  return best;
+}
 function updateActHint() {
   const el = $('acthint');
   let txt = '';
-  if (isSmuggler() && gameMode.phase === 'live' && player.role === 'smuggler' && player.alive) {
+  if (gameMode?.id === 'dogfight' && !isPlane(player) && player.alive && state.mode === 'play') {
+    if ((player.ditchT || 0) > 0 || player.ditchHold) txt = 'Climbing out of the Galeb…';
+    else if (player.disguise) txt = '<kbd>E</kbd> back onto the board';
+    else {
+      const b = nearestBoardBoat();
+      if (b) txt = `<kbd>E</kbd> hide in ${esc(b.name)}`;
+    }
+  } else if (isSmuggler() && gameMode.phase === 'live' && player.role === 'smuggler' && player.alive) {
     if (player.disguise) txt = (player.fuel ?? 1) >= 1 ? '<kbd>E</kbd> bail out onto the jet surf (full tank)' : `<kbd>E</kbd> bail out · refuelling ${Math.round((player.fuel ?? 1) * 100)}%`;
     else {
       const b = nearestStealable();
@@ -1048,7 +1298,7 @@ function updateActHint() {
 }
 
 function updateNetHud() {
-  $('netwrap').classList.toggle('hidden', player.role === 'smuggler');
+  $('netwrap').classList.toggle('hidden', player.role === 'smuggler' || (gameMode?.id === 'dogfight' && isPlane(player)));
   const ready = state.netCool <= 0;
   $('netbar').firstChild.style.width = (ready ? 100 : (1 - state.netCool / NET_COOLDOWN) * 100) + '%';
   $('netlbl').textContent = ready ? (player.role === 'police' ? 'NET READY · CLICK/F' : 'NET READY · F') : `NET ${Math.ceil(state.netCool)}s`;
@@ -1058,6 +1308,19 @@ function updateNetHud() {
 
 function renderBoard() {
   const el = $('board');
+  if (gameMode?.id === 'dogfight') {
+    const list = [...(gameMode.roster || [])].sort((a, b) => (b.kills || 0) - (a.kills || 0) || String(a.name).localeCompare(String(b.name)));
+    el.classList.remove('hidden');
+    el.innerHTML =
+      `<div class="bh">DOG FIGHT</div>` +
+      list
+        .map((p) => {
+          const col = p.team === 'red' ? '#fb7185' : '#60a5fa';
+          return `<div class="${p.id === net.id ? 'me' : ''}"><span style="color:${col}">${p.team === 'red' ? 'RED' : 'BLUE'} ${esc(p.name || p.id)}</span><b>${p.kills || 0}</b></div>`;
+        })
+        .join('');
+    return;
+  }
   if (gameMode?.id !== 'bounty' && !isSmuggler()) {
     el.classList.add('hidden');
     return;
@@ -1127,7 +1390,7 @@ function drawMarkers(c, proj, scale, edge = null) {
   if (q) ring(q.x, q.z, q.seen ? '#f43f5e' : '#94a3b8', !q.seen);
   for (const v of remotes.map.values()) {
     const [x, y] = proj(v.group.position.x, v.group.position.z);
-    c.fillStyle = v.role === 'smuggler' ? '#f43f5e' : v.role === 'police' ? '#60a5fa' : '#67e8f9';
+    c.fillStyle = v.team === 'red' ? '#fb7185' : v.team === 'blue' ? '#60a5fa' : v.role === 'smuggler' ? '#f43f5e' : v.role === 'police' ? '#60a5fa' : '#67e8f9';
     c.fillRect(x - 3, y - 3, 6, 6);
   }
   const [px, py] = proj(player.x, player.z);
@@ -1229,21 +1492,42 @@ const camPos = new THREE.Vector3(0, 10, 20),
 function updateCamera(dt, t) {
   const f = aimDir();
   if (state.mode === 'menu') {
+    camera.up.set(0, 1, 0);
     const a = t * 0.08;
-    desired.set(player.x + Math.sin(a) * 60, 22, player.z + Math.cos(a) * 60);
+    const py = isPlane(player) ? player.alt || PLANE.spawnAlt : 2;
+    desired.set(player.x + Math.sin(a) * 60, py + 18, player.z + Math.cos(a) * 60);
     camPos.lerp(desired, 1 - Math.exp(-dt * 2));
     camera.position.copy(camPos);
-    camera.lookAt(player.x, 2, player.z);
+    camera.lookAt(player.x, py, player.z);
     return;
   }
-  const sp = Math.max(0, player.speed);
-  const back = 13 + sp * 0.07 + (player.disguise ? player.disguise.len * 0.9 : 0);
-  const p = look.pitch + 0.12;
-  const flat = back * Math.cos(p);
-  desired.set(player.x - f.x * flat, Math.max(1.4, 2.5 + back * Math.sin(p)), player.z - f.z * flat);
+  const air = isPlane(player);
+  const spd = Math.max(0, player.speed);
+  const back = (air ? 26 : 13) + spd * (air ? 0.05 : 0.07) + (player.disguise ? player.disguise.len * 0.9 : 0);
+  if (air) {
+    const b = planeBasis(player);
+    const py = player.alt || 0;
+    // Stay behind the nose, but keep the horizon level. Roll tilts the jet, not the view.
+    const hx = Math.sin(player.h);
+    const hz = -Math.cos(player.h);
+    desired.set(player.x - b.nose.x * back, py - b.nose.y * back + 6, player.z - b.nose.z * back);
+    lookPt.set(player.x + b.nose.x * 14 + hx * 0.5, py + b.nose.y * 14 + 1.2, player.z + b.nose.z * 14 + hz * 0.5);
+    camera.up.set(0, 1, 0);
+  } else if (gameMode?.id === 'dogfight') {
+    camera.up.set(0, 1, 0);
+    const dir = noseDir(player);
+    const camBack = back;
+    desired.set(player.x - dir.x * camBack, Math.max(1.6, 2.4 + (player.disguise ? 2 : 0)), player.z - dir.z * camBack);
+    lookPt.set(player.x + dir.x * 28, 1.6 + dir.y * 28, player.z + dir.z * 28);
+  } else {
+    camera.up.set(0, 1, 0);
+    const p = look.pitch + 0.12;
+    const flat = back * Math.cos(p);
+    desired.set(player.x - f.x * flat, Math.max(1.4, 2.5 + back * Math.sin(p)), player.z - f.z * flat);
+    lookPt.set(player.x + f.x * 16, 2.2, player.z + f.z * 16);
+  }
   desired.y = Math.max(desired.y, world.heightAt(desired.x, desired.z) + 3);
   camPos.lerp(desired, 1 - Math.exp(-dt * (look.idle < 0.3 ? 14 : 7)));
-  lookPt.set(player.x + f.x * 16, 2.2, player.z + f.z * 16);
   camLook.lerp(lookPt, 1 - Math.exp(-dt * (look.idle < 0.3 ? 20 : 10)));
   camera.position.copy(camPos);
   const sh = fx.shake * fx.shake;
@@ -1251,7 +1535,7 @@ function updateCamera(dt, t) {
   camera.position.y += rand(-1, 1) * sh * 0.9;
   camera.lookAt(camLook);
   const fov = Math.min(88, 62 + Math.max(0, player.speed - 30) * 0.32);
-  if (player.boosting && sp > 60) fx.shake = Math.max(fx.shake, 0.12 + (sp - 60) * 0.003);
+  if (player.boosting && spd > 60) fx.shake = Math.max(fx.shake, 0.12 + (spd - 60) * 0.003);
   if (Math.abs(camera.fov - fov) > 0.05) {
     camera.fov += (fov - camera.fov) * Math.min(1, dt * 4);
     camera.updateProjectionMatrix();
@@ -1269,10 +1553,12 @@ function speedFx(dt, playing) {
     for (let i = 0; i < n; i++) {
       const side = rand(-14, 14);
       const ahead = rand(25, 70);
-      fx.smoke.spawn(player.x + f.x * ahead - f.z * side, rand(0.5, 7), player.z + f.z * ahead + f.x * side, 0, 0, 0, 1, 1, 1, rand(0.15, 0.35), rand(0.4, 0.8), { alpha: 0.55 });
+      const gy = isPlane(player) ? (player.alt || 0) + rand(-2, 2) : rand(0.5, 7);
+      fx.smoke.spawn(player.x + f.x * ahead - f.z * side, gy, player.z + f.z * ahead + f.x * side, 0, 0, 0, 1, 1, 1, rand(0.15, 0.35), rand(0.4, 0.8), { alpha: 0.55 });
     }
     const tail = sp / MAX_BOOST;
-    for (let i = 0; i < 3; i++) fx.smoke.spawn(player.x - f.x * 1.6, 0.6, player.z - f.z * 1.6, -f.x * rand(5, 15) + rand(-2, 2), rand(4, 10) * tail, -f.z * rand(5, 15) + rand(-2, 2), 0.95, 0.98, 1, rand(0.6, 1.4), rand(0.6, 1.1), { grav: -16, grow: 2.5, alpha: 0.7 });
+    const tailY = isPlane(player) ? player.alt || 0 : 0.6;
+    for (let i = 0; i < 3; i++) fx.smoke.spawn(player.x - f.x * 1.6, tailY, player.z - f.z * 1.6, -f.x * rand(5, 15) + rand(-2, 2), rand(4, 10) * tail, -f.z * rand(5, 15) + rand(-2, 2), 0.95, 0.98, 1, rand(0.6, 1.4), rand(0.6, 1.1), { grav: -16, grow: 2.5, alpha: 0.7 });
   }
   const sonic = sp > MAX_BOOST * 0.88;
   if (sonic && !wasSonic) {
@@ -1290,7 +1576,7 @@ function stepLocal(dt, playing) {
   if (playing) updateLook(dt);
   physAcc += dt;
   let n = 0;
-  const pin = playing ? input : { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false };
+  const pin = playing ? input : { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false, rudderL: false, rudderR: false, pitchUp: false, pitchDown: false };
   while (physAcc >= STEP && n < 4) {
     physAcc -= STEP;
     n++;
@@ -1307,13 +1593,20 @@ function stepLocal(dt, playing) {
         net: !!pin.net,
         act: !!pin.act,
         aimYaw: player.aimYaw || 0,
+        aimPitch: player.aimPitch || 0,
+        rudderL: !!pin.rudderL,
+        rudderR: !!pin.rudderR,
+        pitchUp: !!pin.pitchUp,
+        pitchDown: !!pin.pitchDown,
       };
       history.push(rec);
       if (history.length > 90) history.shift();
       net.send({ type: 'input', ...rec });
     }
     const keep = { ammo: player.ammo, reload: player.reload, cool: player.cool, health: player.health, alive: player.alive, hurtT: player.hurtT };
-    stepPlayer(player, STEP, pin, world, weather.env);
+    // In the lobby the server holds a jet in place. Stepping it here would walk it off that spot.
+    player.playing = !!playing;
+    if (!(isPlane(player) && !playing)) stepPlayer(player, STEP, pin, world, weather.env);
     Object.assign(player, keep);
     const armed = player.role === 'smuggler' ? player.cool <= 0 : player.role !== 'police';
     if (playing && pin.fire && armed && performance.now() >= nextShot && player.ammo > 0 && player.reload <= 0 && player.alive) {
@@ -1348,7 +1641,8 @@ renderer.setAnimationLoop(() => {
   stepLocal(dt, playing);
   player.pose(dt, t, playing ? input : null, Math.min(physAcc, STEP));
   player.setDisguise(player.disguise);
-  if (myName) playerTag = setSurferLabel(player.group, playerTag, myName, player.health, player.role || '');
+  if (myName) playerTag = setSurferLabel(player.group, playerTag, myName, player.health, player.role || '', player.team || '');
+  if (playerTag?.sprite) playerTag.sprite.position.y = isPlane(player) ? 5.6 : 2.55;
   if (playerTag) playerTag.sprite.visible = !player.disguise;
   updateBeacon(t);
   updateParty(t);
@@ -1361,6 +1655,7 @@ renderer.setAnimationLoop(() => {
   const view = net.sample(100);
   const rocketSample = net.sample(40);
   boats.apply(view.boats, dt, camera);
+  updateWrecks();
   remotes.apply(view.players, dt, t, net.id);
   const rockets = (rocketSample.rockets || []).filter((r) => !deadRockets.has(r.id));
   rocketViews.apply(rockets, dt);
@@ -1381,7 +1676,15 @@ renderer.setAnimationLoop(() => {
   audio.setSiren(playing ? sirenLevel : 0);
   audio.setEngine(playing ? player.speed : 0);
 
-  if (Math.abs(player.speed) > 3) {
+  if (isPlane(player) && playing && player.alive && player.speed > 12) {
+    const nose = planeBasis(player).nose;
+    const tail = 7.2;
+    const x = player.x - nose.x * tail;
+    const y = (player.alt || 0) - nose.y * tail;
+    const z = player.z - nose.z * tail;
+    const hot = input.up ? 1 : 0.4;
+    fx.fire.spawn(x, y, z, -nose.x * rand(8, 18), -nose.y * rand(8, 18), -nose.z * rand(8, 18), 1, 0.45 + hot * 0.4, 0.12, rand(0.5, 1.1), rand(0.15, 0.35), { grow: 1.2, drag: 1.5 });
+  } else if (!isPlane(player) && Math.abs(player.speed) > 3) {
     const f = player.forward();
     const n = Math.abs(player.speed) > 35 ? 3 : 1;
     for (let i = 0; i < n; i++) fx.foam(player.x - f.x * 1.3 + rand(-0.3, 0.3), player.z - f.z * 1.3 + rand(-0.3, 0.3), rand(0.6, 1.1), 0.45, -f.z * rand(-2, 2), f.x * rand(-2, 2));
@@ -1410,7 +1713,7 @@ renderer.setAnimationLoop(() => {
       deadNoted = true;
       if (player.role === 'police' && performance.now() - selfDestructAt > 2000) msg('Washed up. Back on patrol in 3 s.', 'warn', 3000);
     }
-  } else if (playing && !player.alive) {
+  } else if (playing && !player.alive && gameMode?.id !== 'dogfight') {
     state.mode = 'over';
     const generation = ++overGen;
     $('cross').style.display = 'none';
@@ -1422,7 +1725,8 @@ renderer.setAnimationLoop(() => {
     }
     setTimeout(() => {
       if (generation !== overGen || state.mode !== 'over') return;
-      const goalsTxt = gameMode?.id === 'bounty' ? `<br>Goal points: <b>${state.goals}</b> (kept when you paddle back out)` : '';
+      $('overtitle').textContent = state.downed ? 'SHOT DOWN' : state.crashed ? 'CRASHED' : 'WASHED UP';
+      const goalsTxt = gameMode?.id === 'bounty' ? `<br>Goal points: <b>${state.goals}</b> (kept when you head back out)` : '';
       $('overtxt').innerHTML = `Score <b>${state.score.toLocaleString()}</b> · ${state.kills} boats sunk<br>Best: ${state.best.toLocaleString()}${goalsTxt}`;
       $('over').classList.remove('hidden');
     }, 1200);

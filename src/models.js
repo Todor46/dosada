@@ -283,6 +283,82 @@ export function makeSurfer() {
   return { group: g, rig, baz };
 }
 
+// Low-poly F-16, nose at -Z, about 15 m long so the chase camera reads it the way the board does.
+// `baz` sits on the nose and yaws with the same aim the rockets use. `flame` is the nozzle plume.
+export function makeJet() {
+  const g = new THREE.Group();
+  const rig = new THREE.Group();
+  g.add(rig);
+  const body = std(0xc5ccd1, { metalness: 0.55, roughness: 0.32 });
+  const belly = std(0x8b9298, { metalness: 0.4, roughness: 0.45 });
+  const dark = std(0x2c3136, { metalness: 0.6, roughness: 0.4 });
+  const fuse = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.95, 9.4, 12).rotateX(Math.PI / 2), body);
+  fuse.position.set(0, 0.95, 0.6);
+  fuse.userData.paint = 'body';
+  rig.add(fuse);
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.55, 3.6, 12).rotateX(-Math.PI / 2), dark);
+  nose.position.set(0, 0.95, -5.2);
+  rig.add(nose);
+  const under = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.28, 6.2), belly);
+  under.position.set(0, 0.42, 0.8);
+  under.userData.paint = 'belly';
+  rig.add(under);
+  // Cropped delta wings, swept back so the planform reads as a fighter from behind.
+  for (const side of [-1, 1]) {
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(4.7, 0.1, 2.5), body);
+    wing.position.set(side * 2.85, 0.72, 1.15);
+    wing.rotation.y = side * 0.42;
+    wing.userData.paint = 'body';
+    rig.add(wing);
+    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.3, 6).rotateX(Math.PI / 2), dark);
+    rail.position.set(side * 2.2, 0.52, 0.4);
+    rig.add(rail);
+  }
+  const fin = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.5, 2.1), body);
+  fin.position.set(0, 2.35, 3.7);
+  fin.rotation.x = -0.25;
+  fin.userData.paint = 'body';
+  rig.add(fin);
+  const stab = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.08, 1.15), body);
+  stab.position.set(0, 0.85, 4.15);
+  stab.userData.paint = 'body';
+  rig.add(stab);
+  const canopy = new THREE.Mesh(
+    new THREE.SphereGeometry(0.52, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2),
+    std(0x163646, { metalness: 0.75, roughness: 0.08, transparent: true, opacity: 0.9 })
+  );
+  canopy.scale.set(0.8, 0.62, 1.55);
+  canopy.position.set(0, 1.5, -1.35);
+  rig.add(canopy);
+  const intake = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.48, 2.4), dark);
+  intake.position.set(0, 0.38, 0.15);
+  rig.add(intake);
+  const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.55, 0.9, 12).rotateX(Math.PI / 2), dark);
+  nozzle.position.set(0, 0.95, 5.45);
+  rig.add(nozzle);
+  // Cone tip points +Y; rotateX(+90°) sends it backward, out of the nozzle.
+  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.3, 2.1, 8).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xff7a1a }));
+  flame.position.set(0, 0.95, 6.7);
+  rig.add(flame);
+  const baz = new THREE.Group();
+  const gun = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.9, 6).rotateX(Math.PI / 2), dark);
+  baz.add(gun);
+  baz.position.set(0, 0.72, -6.9);
+  rig.add(baz);
+  g.rotation.order = 'YXZ';
+  return { group: g, rig, baz, flame };
+}
+
+// Red and blue share one airframe. Only the painted panels change; the canopy and metal stay.
+export function paintJet(group, team) {
+  const body = team === 'red' ? 0xe11d48 : team === 'blue' ? 0x3b82f6 : 0xc5ccd1;
+  const belly = team === 'red' ? 0x9f1239 : team === 'blue' ? 0x1e3a8a : 0x8b9298;
+  group.traverse((o) => {
+    if (!o.isMesh || !o.userData.paint || !o.material?.color) return;
+    o.material.color.setHex(o.userData.paint === 'belly' ? belly : body);
+  });
+}
+
 export function makeRocket() {
   const g = new THREE.Group();
   const body = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.7, 8).rotateX(Math.PI / 2), MAT.grey);
