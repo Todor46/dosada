@@ -89,17 +89,20 @@ test('holding climb loops over the top instead of stopping', () => {
   assert.equal(p.alive, true);
 });
 
-test('holding dive pitches into the sea and crashes', () => {
+test('holding dive pitches into the sea and ditches, level and half under', () => {
   const { p, over } = jet();
   p.alt = 8;
-  let crashed = false;
-  for (let i = 0; i < 40 && p.alive; i++) {
+  let splashed = false;
+  for (let i = 0; i < 80 && !p.ditchHold; i++) {
     const r = stepPlayer(p, dt, { ...flat, pitchDown: true }, over);
-    if (r === 'crash') crashed = true;
+    if (r === 'splash') splashed = true;
   }
-  assert.equal(crashed, true);
-  assert.equal(p.alive, false);
-  assert.equal(p.health, 0);
+  assert.equal(splashed, true);
+  assert.equal(p.alive, true);
+  assert.equal(p.ditchHold, 1);
+  assert.ok(planeBasis(p).up.y > 0.9, `up ${planeBasis(p).up.y}`);
+  assert.ok(p.alt < 0, `alt ${p.alt}`);
+  assert.equal(stepPlayer(p, dt, flat, over), 'board');
 });
 
 test('up arrow climbs and holds when released', () => {
@@ -175,6 +178,21 @@ test('holding the brake drops the jet instead of parking it', () => {
   p.speed = 60;
   for (let i = 0; i < 120 && p.alive; i++) stepPlayer(p, dt, { ...flat, down: true }, over);
   assert.ok(p.alt < 210, `alt ${p.alt}`);
+});
+
+test('a stall falls faster the longer it lasts', () => {
+  const { p, over } = jet();
+  p.alt = 800;
+  p.speed = 8;
+  const early = p.alt;
+  for (let i = 0; i < 20 && p.alive; i++) stepPlayer(p, dt, flat, over);
+  const mid = p.alt;
+  const gained = p.fallV;
+  for (let i = 0; i < 20 && p.alive; i++) stepPlayer(p, dt, flat, over);
+  const late = p.alt;
+  assert.ok(gained < -4, `early fall ${gained}`);
+  assert.ok(p.fallV < gained - 4, `fall ${p.fallV} from ${gained}`);
+  assert.ok(mid - late > early - mid, `drop ${(early - mid).toFixed(1)} then ${(mid - late).toFixed(1)}`);
 });
 
 test('throttle brings a stall back before the ground', () => {

@@ -74,6 +74,7 @@
       #netted { top: 62%; left: 50%; transform: translateX(-50%); font-size: 22px; font-weight: 900; letter-spacing: 3px; color: #e8dcb5; background: rgba(8,14,22,.55); padding: 6px 18px; border-radius: 999px; }
       @keyframes fadein { from { transform: translateY(-8px); opacity: 0; } }
       #cross { top: 50%; left: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; border: 2px solid rgba(255,255,255,.45); border-radius: 50%; display: none; }
+      #cross.air { transform: translateY(-30px); }
       #hurt { inset: 0; box-shadow: inset 0 0 160px rgba(220, 30, 30, 0.85); opacity: 0; transition: opacity .15s; }
       .overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: radial-gradient(ellipse at center, rgba(5,12,20,.55), rgba(5,12,20,.88)); z-index: 10; }
       .card { max-width: 620px; padding: 34px 40px; text-align: center; }
@@ -225,22 +226,17 @@
           <span>Mouse</span><span>look around &amp; aim · <kbd>C</kbd> recenter · <kbd>Esc</kbd> release</span>
           <span><kbd>Space</kbd> / <kbd>Click</kbd></span><span>rockets, same as the paddle</span>
           <span><kbd>F</kbd></span><span>fishing net</span>
-          <span>Ground</span><span>touch land or sea and the jet is gone</span>
+          <span>Ground</span><span>land destroys the Galeb. Water ditches it: 3 s later you're on a board beside the wreck</span>
+          <span>Board</span><span>aim up to shoot jets (rockets reach 700 m). One jet hit destroys you. <kbd>E</kbd> or ram a boat to hide in it</span>
         </div>
         <div id="namestep">
           <input id="pname" class="pname" maxlength="16" placeholder="Your name" autocomplete="nickname" />
           <div class="namehint" id="namehint">Shown above your board, with your health.</div>
-          <div id="joinas" class="hidden">
-            <div class="lobbyhead">ENTER AS</div>
-            <div id="joincrafts"></div>
-          </div>
           <button class="go" id="gobtn">JOIN LOBBY</button>
         </div>
         <div id="lobby" class="hidden">
           <div class="lobbyhead">LOBBY <span id="lobbycount"></span></div>
           <div id="lobbyplayers"></div>
-          <div class="lobbyhead">ENTER AS</div>
-          <div id="crafts"></div>
           <div class="lobbyhead">GAME MODE</div>
           <div id="modes"></div>
           <div style="margin: -6px 0 16px"><button class="rulesbtn" id="lobbyrulesbtn">📖 How this mode works <kbd>H</kbd></button></div>

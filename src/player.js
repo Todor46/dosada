@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { makeSurfer, makeJet, makeBoatMesh } from './models.js';
+import { makeSurfer, makeJet, makeBoatMesh, paintJet } from './models.js';
 import { clamp } from './geo.js';
 import { MAG, MAX_BOOST, PLANE, stepPlayer, isPlane, noseDir, orientPlane, planeBasis } from './sim/step.js';
 
@@ -16,6 +16,7 @@ export class Player {
     this.jet.group.visible = false;
     this.group.add(this.board.group, this.jet.group);
     this.craft = 'paddle';
+    this.team = '';
     this.rig = this.board.rig;
     this.baz = this.board.baz;
     this.aimYaw = 0; // bazooka yaw relative to the board (follows mouse look)
@@ -33,12 +34,17 @@ export class Player {
     this.jet.group.visible = jet;
     this.rig = jet ? this.jet.rig : this.board.rig;
     this.baz = jet ? this.jet.baz : this.board.baz;
+    if (jet) this.setTeam(this.team);
     if (jet && this.boatMesh) {
       this.group.remove(this.boatMesh);
       this.boatMesh.traverse((o) => o.isMesh && o.geometry && o.geometry.dispose());
       this.boatMesh = null;
       this.disKey = '';
     }
+  }
+  setTeam(team) {
+    this.team = team === 'red' || team === 'blue' ? team : '';
+    paintJet(this.jet.group, this.team);
   }
   reset(x, z, h) {
     const jet = this.craft === 'plane';
@@ -65,6 +71,7 @@ export class Player {
       hurtT: 99,
       alive: true,
       airT: 0,
+      fallV: 0,
     });
     this.group.visible = true;
     if (jet) {
@@ -155,5 +162,6 @@ export class Player {
     this.rig.rotation.y = this.lean * 0.3;
     const a = clamp(this.aimYaw, -1.4, 1.4);
     this.baz.rotation.y += (-a - this.baz.rotation.y) * Math.min(1, dt * 12);
+    this.baz.rotation.x = -(this.aimPitch || 0);
   }
 }

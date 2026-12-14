@@ -14,12 +14,14 @@
 import { placeOf } from './places.js';
 import { typeLabel } from './boatdata.js';
 import { createSmugglerMode } from './smuggler.js';
+import { createDogfightMode } from './dogfight.js';
 
 export const DEFAULT_MODE = 'bounty';
 
 // What the lobby offers, in this order.
 export const MODE_LIST = [
   { id: 'bounty', name: 'Bounty', desc: 'Everyone hunts the same named boat. First to sink it scores a goal point.' },
+  { id: 'dogfight', name: 'Dog fight (Galeb G4)', desc: 'Red versus blue in Galeb G-4s. Shoot the other team. Ditch in the water and fight on from a board.' },
   { id: 'smuggler', name: 'Smuggler Run', desc: 'One player smuggles into Kotor, everyone else is police. Needs 2+ players.' },
   { id: 'free', name: 'Free roam', desc: 'No shared goal. Just disrupt the traffic.' },
 ];
@@ -30,6 +32,7 @@ export function createMode(id, ctx) {
 }
 
 const MODES = {
+  dogfight: createDogfightMode,
   smuggler: createSmugglerMode,
 
   free: () => ({

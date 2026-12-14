@@ -80,6 +80,24 @@ const TABS = [
       </ul>`,
   },
   {
+    id: 'dogfight',
+    name: '✈ Dog fight',
+    html: `
+      <p class="lead">Red versus blue in <b>Galeb G-4s</b>. You join whichever team has fewer pilots. Tied teams flip a coin.
+      Shoot the other team. A teammate's rockets pass through you.</p>
+      <ul>
+        <li>A Galeb takes the same rockets as a boat about 15 m long: <b>two solid hits</b>, or three that only catch a wing.</li>
+        <li>Blue takes off at the western mark, red at the eastern one, 50 m apart in line abreast, noses toward the other team.</li>
+        <li>Fly into the <b>land</b> and you die and respawn with your flight. Fly into the <b>water</b>, or get shot down, and the Galeb
+          plunges in, slaps flat half under, and after <b>3 seconds</b> you climb onto a board next to the wreck.</li>
+        <li>First team to <b>10 shoot-downs</b> wins. A shot-down pilot is still alive on the board.</li>
+        <li>On the board you have the usual rockets and boost. Aim <b>up</b> and a rocket reaches <b>700 m</b>, enough to hit a Galeb overhead.
+          One hit from a jet destroys you on the board.</li>
+        <li><kbd>E</kbd> beside a boat, or just ram it, and you <b>hide aboard</b>. You look like that boat. <kbd>E</kbd> again hops back onto the board.
+          If that boat is sunk, you spawn again with your flight.</li>
+      </ul>`,
+  },
+  {
     id: 'free',
     name: '🌊 Free roam',
     html: `

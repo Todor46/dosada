@@ -294,18 +294,21 @@ export function makeJet() {
   const dark = std(0x2c3136, { metalness: 0.6, roughness: 0.4 });
   const fuse = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.95, 9.4, 12).rotateX(Math.PI / 2), body);
   fuse.position.set(0, 0.95, 0.6);
+  fuse.userData.paint = 'body';
   rig.add(fuse);
   const nose = new THREE.Mesh(new THREE.ConeGeometry(0.55, 3.6, 12).rotateX(-Math.PI / 2), dark);
   nose.position.set(0, 0.95, -5.2);
   rig.add(nose);
   const under = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.28, 6.2), belly);
   under.position.set(0, 0.42, 0.8);
+  under.userData.paint = 'belly';
   rig.add(under);
   // Cropped delta wings, swept back so the planform reads as a fighter from behind.
   for (const side of [-1, 1]) {
     const wing = new THREE.Mesh(new THREE.BoxGeometry(4.7, 0.1, 2.5), body);
     wing.position.set(side * 2.85, 0.72, 1.15);
     wing.rotation.y = side * 0.42;
+    wing.userData.paint = 'body';
     rig.add(wing);
     const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.3, 6).rotateX(Math.PI / 2), dark);
     rail.position.set(side * 2.2, 0.52, 0.4);
@@ -314,9 +317,11 @@ export function makeJet() {
   const fin = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.5, 2.1), body);
   fin.position.set(0, 2.35, 3.7);
   fin.rotation.x = -0.25;
+  fin.userData.paint = 'body';
   rig.add(fin);
   const stab = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.08, 1.15), body);
   stab.position.set(0, 0.85, 4.15);
+  stab.userData.paint = 'body';
   rig.add(stab);
   const canopy = new THREE.Mesh(
     new THREE.SphereGeometry(0.52, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2),
@@ -342,6 +347,16 @@ export function makeJet() {
   rig.add(baz);
   g.rotation.order = 'YXZ';
   return { group: g, rig, baz, flame };
+}
+
+// Red and blue share one airframe. Only the painted panels change; the canopy and metal stay.
+export function paintJet(group, team) {
+  const body = team === 'red' ? 0xe11d48 : team === 'blue' ? 0x3b82f6 : 0xc5ccd1;
+  const belly = team === 'red' ? 0x9f1239 : team === 'blue' ? 0x1e3a8a : 0x8b9298;
+  group.traverse((o) => {
+    if (!o.isMesh || !o.userData.paint || !o.material?.color) return;
+    o.material.color.setHex(o.userData.paint === 'belly' ? belly : body);
+  });
 }
 
 export function makeRocket() {
