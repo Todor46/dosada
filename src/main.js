@@ -13,7 +13,7 @@ import { createNet } from './net.js';
 import { RemoteSurfers, RocketViews, NetViews, setSurferLabel } from './views.js';
 import { makeNetWrap } from './models.js';
 import { FLAVOUR, typeLabel } from './sim/boatdata.js';
-import { STEP, stepPlayer, spawnPose, NET_COOLDOWN, SMUGGLER, PLANE, isPlane, noseDir, planeBasis } from './sim/step.js';
+import { STEP, stepPlayer, spawnPose, NET_COOLDOWN, SMUGGLER, PLANE, isPlane, noseDir, planeBasis, planeAero } from './sim/step.js';
 import { describe } from './sim/weather.js';
 import { createWeather } from './weatherfx.js';
 import { createRain } from './rain.js';
@@ -284,7 +284,7 @@ const modeName = (id) => lobby?.modes?.find((m) => m.id === id)?.name || id;
 
 const CRAFTS = [
   ['paddle', 'Paddle', 'Jet-surf the bay.'],
-  ['plane', 'Airplane', 'F-16 from behind. Touch the ground and you crash.'],
+  ['plane', 'Airplane', 'F-16 from behind. Touch the ground and you crash. Too slow and you stall.'],
 ];
 function craftHtml() {
   return CRAFTS.map(([id, name, desc]) => `<button class="modebtn craftbtn${myCraft === id ? ' sel' : ''}" data-craft="${id}"><b>${esc(name)}</b><small>${esc(desc)}</small></button>`).join('');
@@ -326,7 +326,7 @@ function enterPlay() {
   lockMouse();
   $('mousehint').classList.toggle('hidden', mouseLocked());
   const id = lobby?.running || gameMode?.id;
-  if (myCraft === 'plane') msg('✈ F-16: <kbd>W</kbd>/<kbd>S</kbd> throttle, <kbd>A</kbd>/<kbd>D</kbd> roll, <kbd>Q</kbd>/<kbd>E</kbd> rudder, <kbd>↓</kbd>/<kbd>↑</kbd> loop. Touch the ground and you crash.', 'big', 6500);
+  if (myCraft === 'plane') msg('✈ F-16: <kbd>W</kbd>/<kbd>S</kbd> throttle, <kbd>A</kbd>/<kbd>D</kbd> roll, <kbd>Q</kbd>/<kbd>E</kbd> rudder, <kbd>↓</kbd>/<kbd>↑</kbd> loop. Too slow and you stall. Touch the ground and you crash.', 'big', 6500);
   else if (id === 'smuggler') msg('📦 SMUGGLER RUN: one player smuggles into Kotor, everyone else is police.', 'big', 6000);
   else if (id === 'bounty') msg('🎯 BOUNTY: sink the target boat before anyone else. <kbd>F</kbd> throws a net at rivals.', 'big', 6000);
   else msg('Disrupt the traffic. The bazooka only reaches ~150 m, so get close.', 'big', 5000);
@@ -706,6 +706,10 @@ function copyMotion(p, s) {
   p.qy = s.qy || 0;
   p.qz = s.qz || 0;
   p.qw = s.qw == null ? 1 : s.qw;
+  p.rollV = s.rollV || 0;
+  p.yawV = s.yawV || 0;
+  p.turnV = s.turnV || 0;
+  p.pitchV = s.pitchV || 0;
 }
 function motionFrom(me) {
   return {
@@ -737,6 +741,10 @@ function motionFrom(me) {
     qy: me.qy || 0,
     qz: me.qz || 0,
     qw: me.qw == null ? 1 : me.qw,
+    rollV: me.rollV || 0,
+    yawV: me.yawV || 0,
+    turnV: me.turnV || 0,
+    pitchV: me.pitchV || 0,
     playing: true,
   };
 }
@@ -958,6 +966,33 @@ function renderFeed() {
 
 const ammoEl = $('ammo');
 let hudT = 0;
+// Held across the horn so a speed wobble doesn't flash the warning on and off.
+let stallNote = 'fly';
+function stallAlert(air) {
+  const el = $('stallread');
+  const speedo = $('speedo');
+  if (!air || !player.alive) {
+    stallNote = 'fly';
+    el.classList.add('hidden');
+    speedo.classList.remove('warn', 'stall');
+    return;
+  }
+  const a = planeAero(player);
+  let state = a.state;
+  if (stallNote === 'warn' && state === 'fly' && a.speed < a.warn + 4) state = 'warn';
+  if (stallNote === 'stall' && state !== 'fly' && a.speed < a.vs + 3) state = 'stall';
+  el.classList.toggle('hidden', state === 'fly');
+  el.classList.toggle('stall', state === 'stall');
+  el.textContent = state === 'stall' ? 'STALL' : 'STALL WARNING';
+  speedo.classList.toggle('warn', state === 'warn');
+  speedo.classList.toggle('stall', state === 'stall');
+  if (state === 'stall') fx.shake = Math.max(fx.shake, 0.22);
+  else if (state === 'warn') fx.shake = Math.max(fx.shake, 0.07);
+  if (state === stallNote) return;
+  if (state === 'warn' && stallNote !== 'stall') msg('⚠ Stall warning. Nose down and add power.', 'warn', 2500);
+  else if (state === 'stall') msg('⚠ STALL. The nose is dropping.', 'warn', 2500);
+  stallNote = state;
+}
 function updateHud(dt, stats) {
   $('hp').firstChild.style.width = player.health + '%';
   $('kmh').textContent = Math.round(Math.abs(player.speed) * 3.6);
@@ -965,6 +1000,7 @@ function updateHud(dt, stats) {
   const air = isPlane(player);
   $('altread').classList.toggle('hidden', !air);
   if (air) $('altm').textContent = String(Math.max(0, Math.round(player.alt || 0)));
+  stallAlert(air);
   $('hurt').style.opacity = player.hurtT < 0.4 ? String(0.9 - player.hurtT * 2) : player.health < 30 ? '0.35' : '0';
   hudT -= dt;
   if (hudT > 0) return;

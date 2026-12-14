@@ -32,15 +32,21 @@ export function disguiseFor(kind, len, beam, speedOf) {
 export const EMPTY_INPUT = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false, aimYaw: 0, rudderL: false, rudderR: false, pitchUp: false, pitchDown: false };
 
 // F-16 stand-in. Speeds are arcade: fast for the bay, not a real jet.
+// Stall is the real part: lift goes with speed squared, a climb spends that speed, and
+// below stall the nose drops so the fall can build airspeed again. You cannot hover.
 export const PLANE = {
   top: 100, // m/s, ~360 km/h
   accel: 32,
   brake: 52,
-  coast: 4,
-  turn: 1.05, // rad/s, A/D and left/right arrows
-  rudder: 0.75, // rad/s, Q/E
-  rollRate: 2.4, // rad/s, hold to roll through inverted
-  pitchRate: 2.4, // rad/s, hold to loop over the top or under
+  coast: 4, // m/s² with the throttle closed. A ~25° glide balances this against gravity.
+  grav: 9.81,
+  stall: 28, // m/s, ~100 km/h. Wings stop holding the jet up.
+  stallWarn: 36, // m/s, ~130 km/h. Horn before the break. Scales up with bank.
+  stallMoment: 2.4, // rad/s nose-down at a full stop. Fades once the nose is down enough to recover.
+  minCosBank: 0.35, // load-factor cap so a knife-edge doesn't demand infinite speed
+  rudder: 0.5, // rad/s, Q/E yaws the nose. A/D and the arrows only roll.
+  axisRate: 1.75, // rad/s, roll and pitch share this so left/right matches up/down
+  steerEase: 0.4, // seconds for stick input to build or fade
   spawnAlt: 55,
   spawnSpeed: 42,
   belly: 1.5, // metres of fuselage under the origin; touching the surface crashes
@@ -137,6 +143,10 @@ export function freshPlayer(x = 0, z = 0, h = 0) {
     qy: 0,
     qz: 0,
     qw: 1,
+    rollV: 0,
+    yawV: 0,
+    turnV: 0,
+    pitchV: 0,
     craft: 'paddle',
     speed: 0,
     kx: 0,
@@ -185,6 +195,37 @@ function tickWeapons(p, dt) {
   if (p.hurtT > 5 && p.role !== 'smuggler') p.health = Math.min(100, p.health + dt * 3);
 }
 
+// How the wings are doing right now. `state` is 'fly', 'warn', or 'stall'.
+// Bank raises the stall the way a level turn does: Vs = Vs0 / sqrt(cos bank). Pitch is not bank.
+export function planeAero(p) {
+  const b = planeBasis(p);
+  const cosBank = Math.sqrt(Math.max(0, 1 - b.right.y * b.right.y));
+  const load = 1 / Math.max(PLANE.minCosBank, cosBank);
+  const vs = PLANE.stall * Math.sqrt(load);
+  const warn = vs * (PLANE.stallWarn / PLANE.stall);
+  const speed = Math.max(0, p.speed || 0);
+  const lift = Math.min(1, (speed / vs) ** 2);
+  const state = lift < 1 ? 'stall' : speed < warn ? 'warn' : 'fly';
+  return { vs, warn, speed, lift, state, load };
+}
+
+// Nose-down rate (body pitch, rad/s) while slow. Upright, negative pitch drops the nose;
+// inverted, the canopy points at the ground, so the sign flips. It eases off once the
+// nose is already down far enough for the dive to pay back the lost speed.
+function stallPitch(aero, b) {
+  if (aero.speed >= aero.warn) return 0;
+  const stalled = aero.speed < aero.vs;
+  const urge = stalled ? 1 - aero.speed / aero.vs : 0;
+  // Near the horn, a small sag. In a deep stall, a steep nose-down so airspeed comes back.
+  const glide = stalled ? -0.45 - 0.5 * urge : -0.22;
+  if (b.nose.y <= glide) return 0;
+  const room = clamp((b.nose.y - glide) / (1 - glide), 0, 1);
+  const mag = stalled ? 0.55 + urge * (PLANE.stallMoment - 0.55) : 0.4 * ((aero.warn - aero.speed) / (aero.warn - aero.vs)) ** 2;
+  const arm = Math.max(0.35, Math.abs(b.up.y));
+  const sign = b.up.y >= 0 ? -1 : 1;
+  return clamp((sign * mag * (0.35 + 0.65 * room)) / arm, -PLANE.stallMoment, PLANE.stallMoment);
+}
+
 // Nose direction, including the jet's pitch. On a board, pitch is 0 so this is the old flat aim.
 export function noseDir(p) {
   const aim = clamp(p.aimYaw || 0, -1.4, 1.4);
@@ -208,30 +249,32 @@ function stepPlane(p, dt, inp, world, env) {
   if (!p.alive || !p.playing) return 0;
   const slow = netted ? NET_SLOW_MUL : 1;
   const top = PLANE.top * slow;
-  if (inp.up) p.speed = Math.min(top, p.speed + PLANE.accel * dt);
-  else if (inp.down) p.speed = Math.max(0, p.speed - PLANE.brake * dt);
-  else p.speed = Math.max(0, p.speed - PLANE.coast * dt);
-  if (p.speed > top) p.speed = Math.max(top, p.speed - 24 * dt);
-
+  // Less airflow, less stick. At the stall you cannot hold the nose up against the drop.
+  const aero = planeAero(p);
+  const auth = aero.speed >= aero.vs ? 1 : 0.25 + 0.75 * (aero.speed / aero.vs) ** 2;
   const steer = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
   const rudder = (inp.rudderR ? 1 : 0) - (inp.rudderL ? 1 : 0);
   const pitchDir = (inp.pitchUp ? 1 : 0) - (inp.pitchDown ? 1 : 0);
-  // Rates are in the jet's body, not the world. Positive pitch pulls the nose toward the canopy,
-  // away from the belly, so the same key dives when the jet is inverted.
-  applyBodyRate(p, pitchDir * PLANE.pitchRate, -(rudder * PLANE.rudder), -steer * PLANE.rollRate, dt);
-  // Left/right also yaw around the world up-axis, so the turn stays a turn even when the jet is inverted.
-  if (steer) {
-    const ang = -steer * PLANE.turn * dt;
-    const yw = { x: 0, y: Math.sin(ang * 0.5), z: 0, w: Math.cos(ang * 0.5) };
-    const n = qNormalize(qMul(yw, planeQuat(p)));
-    p.qx = n.x;
-    p.qy = n.y;
-    p.qz = n.z;
-    p.qw = n.w;
-  }
+  const drop = stallPitch(aero, planeBasis(p));
+  // Rates ease in and out so a tap doesn't snap the nose. Positive pitch still pulls toward the canopy.
+  const ease = 1 - Math.exp(-dt / PLANE.steerEase);
+  p.rollV = (p.rollV || 0) + (-steer * PLANE.axisRate * auth - (p.rollV || 0)) * ease;
+  p.pitchV = (p.pitchV || 0) + (pitchDir * PLANE.axisRate * auth + drop - (p.pitchV || 0)) * ease;
+  p.yawV = (p.yawV || 0) + (-rudder * PLANE.rudder * auth - (p.yawV || 0)) * ease;
+  // Left/right only rolls around the nose. Q/E is what yaws the heading.
+  applyBodyRate(p, p.pitchV, p.yawV, p.rollV, dt);
   const nose = planeBasis(p).nose;
   p.h = Math.atan2(nose.x, -nose.z);
   p.pitch = Math.atan2(nose.y, Math.hypot(nose.x, nose.z) || 1e-6);
+
+  // Full throttle balances drag at top speed in level flight, so a climb has to spend speed.
+  // Gravity along the nose is the rest of that trade: nose up slows you, nose down speeds you up.
+  if (inp.down) p.speed -= PLANE.brake * dt;
+  else if (!inp.up) p.speed -= PLANE.coast * dt;
+  else p.speed += PLANE.accel * (1 - Math.min(1.4, p.speed / top)) * dt;
+  p.speed -= PLANE.grav * nose.y * dt;
+  if (p.speed > top) p.speed = Math.max(top, p.speed - 24 * dt);
+  p.speed = Math.max(0, p.speed);
 
   let vx = nose.x * p.speed + p.kx;
   let vz = nose.z * p.speed + p.kz;
@@ -242,7 +285,9 @@ function stepPlane(p, dt, inp, world, env) {
   }
   p.x += vx * dt;
   p.z += vz * dt;
-  p.alt = (p.alt || 0) + nose.y * p.speed * dt;
+  // Unsupported weight sinks you. At and above stall, lift covers it and this is zero.
+  const sink = -PLANE.grav * (1 - planeAero(p).lift);
+  p.alt = (p.alt || 0) + (nose.y * p.speed + sink) * dt;
   const k = Math.exp(-dt * 2.2);
   p.kx *= k;
   p.kz *= k;

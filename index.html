@@ -39,6 +39,10 @@
       #altread { font-size: 18px; font-weight: 800; letter-spacing: 1px; margin: -6px 0 10px; color: #bae6fd; }
       #altread small { font-size: 12px; font-weight: 700; margin-left: 4px; opacity: .75; }
       #speedo.fast { color: #67e8f9; text-shadow: 0 0 18px rgba(34,211,238,.8); }
+      #speedo.warn { color: #fbbf24; text-shadow: 0 0 16px rgba(251,191,36,.75); }
+      #speedo.stall { color: #f87171; text-shadow: 0 0 18px rgba(248,113,113,.85); }
+      #stallread { font-size: 13px; font-weight: 900; letter-spacing: 2px; margin: -4px 0 10px; color: #fbbf24; }
+      #stallread.stall { color: #f87171; animation: pulse 0.7s infinite; }
       #mousehint { bottom: 22px; left: 50%; transform: translateX(-50%); background: rgba(8,14,22,.6); padding: 8px 16px; border-radius: 999px; font-size: 14px; }
       #ammo { display: flex; gap: 6px; margin-top: 4px; align-items: center; }
       #ammo i { width: 12px; height: 28px; border-radius: 6px 6px 2px 2px; background: #fbbf24; box-shadow: 0 0 6px rgba(251,191,36,.6); }
@@ -166,6 +170,7 @@
     <div class="hud" id="bl">
       <div id="speedo"><span id="kmh">0</span><small>km/h</small></div>
       <div id="altread" class="hidden">ALT <span id="altm">0</span><small> m</small></div>
+      <div id="stallread" class="hidden">STALL WARNING</div>
       <div class="lbl">HEALTH</div>
       <div class="bar" id="hp"><div style="width: 100%"></div></div>
       <div class="lbl">ROCKETS</div>
@@ -213,8 +218,9 @@
         <div class="keys hidden" id="planekeys">
           <span><kbd>W</kbd></span><span>throttle</span>
           <span><kbd>S</kbd></span><span>slow down</span>
-          <span><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd></span><span>turn, hold to roll upside down</span>
-          <span><kbd>Q</kbd> <kbd>E</kbd></span><span>rudder</span>
+          <span>Stall</span><span>under ~100 km/h the wings quit and the nose drops. A warning starts near 130, sooner in a steep bank. Nose down and add power.</span>
+          <span><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd></span><span>roll around the nose</span>
+          <span><kbd>Q</kbd> <kbd>E</kbd></span><span>rudder, yaws the nose</span>
           <span><kbd>↓</kbd> <kbd>↑</kbd></span><span>pitch off the belly, hold to loop</span>
           <span>Mouse</span><span>look around &amp; aim · <kbd>C</kbd> recenter · <kbd>Esc</kbd> release</span>
           <span><kbd>Space</kbd> / <kbd>Click</kbd></span><span>rockets, same as the paddle</span>

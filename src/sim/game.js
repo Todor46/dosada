@@ -270,6 +270,10 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
       qy: p.qy || 0,
       qz: p.qz || 0,
       qw: p.qw == null ? 1 : p.qw,
+      rollV: p.rollV || 0,
+      yawV: p.yawV || 0,
+      turnV: p.turnV || 0,
+      pitchV: p.pitchV || 0,
       spawnN: p.spawnN || 0,
     };
   }
